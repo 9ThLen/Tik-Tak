@@ -622,12 +622,12 @@
       },
       "conversion": {
         "model_variant": "final0",
-      "source_checkpoint_artifact": "beat_this_final0",
-      "source_weights_sha256": "8c328b45f59d8dd3dff219253ff6a8d6482be57d0133a29140e2febbf8eb8331",
+        "source_checkpoint_artifact": "beat_this_final0",
+        "source_weights_sha256": "8c328b45f59d8dd3dff219253ff6a8d6482be57d0133a29140e2febbf8eb8331",
         "exporter": {
           "repo": "https://github.com/mosynthkey/beat_this_cpp",
           "revision": "07ab790a9ec2eda8093d52d249e3ec4f0510ee72",
-        "version": "onnx/convert_to_onnx.py"
+          "version": "onnx/convert_to_onnx.py"
         },
         "onnx_opset": 14,
         "preprocessing": {
@@ -659,7 +659,7 @@
             "downbeat"
           ]
         },
-      "note": "The third-party repository documents this graph as an opset-14 export of the official Beat This! final0 checkpoint. Frame-level parity still gates release use."
+        "note": "The third-party repository documents this graph as an opset-14 export of the official Beat This! final0 checkpoint. Frame-level parity still gates release use."
       },
       "file": "beat_this.onnx",
       "expected_mb": 79.2,
@@ -675,12 +675,12 @@
           },
           "conversion": {
             "model_variant": "final0",
-          "source_checkpoint_artifact": "beat_this_final0",
-          "source_weights_sha256": "8c328b45f59d8dd3dff219253ff6a8d6482be57d0133a29140e2febbf8eb8331",
+            "source_checkpoint_artifact": "beat_this_final0",
+            "source_weights_sha256": "8c328b45f59d8dd3dff219253ff6a8d6482be57d0133a29140e2febbf8eb8331",
             "exporter": {
               "repo": "https://github.com/mosynthkey/beat_this_cpp",
               "revision": "07ab790a9ec2eda8093d52d249e3ec4f0510ee72",
-            "version": "onnx/convert_to_onnx.py"
+              "version": "onnx/convert_to_onnx.py"
             },
             "onnx_opset": 14,
             "preprocessing": {
@@ -712,7 +712,7 @@
                 "downbeat"
               ]
             },
-          "note": "The third-party repository documents this graph as an opset-14 export of the official Beat This! final0 checkpoint. Frame-level parity still gates release use."
+            "note": "The third-party repository documents this graph as an opset-14 export of the official Beat This! final0 checkpoint. Frame-level parity still gates release use."
           }
         },
         "date": "2026-07-26"
@@ -1224,6 +1224,90 @@
         "source_uri": "https://github.com/mjhydri/BeatNet",
         "citation": "Mojtaba Heydari, Frank Cwitkowitz and Zhiyao Duan. \"BeatNet: CRNN and Particle Filtering for Online Joint Beat, Downbeat and Meter Tracking.\" 22nd International Society for Music Information Retrieval Conference (ISMIR), 2021.",
         "modifications": "rewritten from the published torch state dict into a flat little-endian float32 weight file by models/export_beatnet.py; weights not retrained, not quantised and not reordered within any tensor"
+      }
+    },
+    "beat_this_live": {
+      "purpose": "live (microphone) beat tracking candidate: causal Beat This!, 2.1 M parameters, sliding-window attention W=512, labels one frame ahead",
+      "license": "MIT, code and published weights (verified: repository README and LICENSE at the pinned revision)",
+      "source": {
+        "repo": "https://github.com/CPJKU/beat_this_live",
+        "revision": "353065f154b50442b1bddfa5c020a40f0e64c564",
+        "url": "https://cloud.cp.jku.at/public.php/dav/files/xe57reQoRJzrw9N/beat_this_live.ckpt",
+        "share": "https://cloud.cp.jku.at/index.php/s/xe57reQoRJzrw9N",
+        "path": "beat_this_live.ckpt"
+      },
+      "file": "beat_this_live.ckpt",
+      "expected_mb": 24.2,
+      "pinned": {
+        "sha256": "0aad60ea50d9758c5501029399f096ae22034af2c6a7d7c5e8642d8498e052db",
+        "bytes": 25397957,
+        "provenance": {
+          "source": {
+            "repo": "https://github.com/CPJKU/beat_this_live",
+            "revision": "353065f154b50442b1bddfa5c020a40f0e64c564",
+            "url": "https://cloud.cp.jku.at/public.php/dav/files/xe57reQoRJzrw9N/beat_this_live.ckpt",
+            "share": "https://cloud.cp.jku.at/index.php/s/xe57reQoRJzrw9N",
+            "path": "beat_this_live.ckpt"
+          }
+        },
+        "date": "2026-12-07"
+      },
+      "attribution": {
+        "work": "Beat This! Live",
+        "creators": [
+          "Bánk Juhász",
+          "Gerhard Widmer",
+          "Jan Schlüter"
+        ],
+        "copyright": "Copyright (c) 2026 Institute of Computational Perception, JKU Linz, Austria",
+        "license_id": "MIT",
+        "license_uri": "https://github.com/CPJKU/beat_this_live/blob/main/LICENSE",
+        "license_text": "licenses/MIT-beat_this_live.txt",
+        "source_uri": "https://github.com/CPJKU/beat_this_live",
+        "citation": "Bánk Juhász, Gerhard Widmer and Jan Schlüter. \"Beat This! Live: Online Beat and Downbeat Tracking by Predicting the Future.\" Proceedings of the 27th International Society for Music Information Retrieval Conference (ISMIR), 2026. arXiv:2611.34277.",
+        "modifications": null
+      }
+    },
+    "beat_this_live_zero": {
+      "purpose": "live candidate, lower latency: as beat_this_live with W=256 and labels three frames ahead",
+      "license": "MIT, code and published weights (verified: repository README and LICENSE at the pinned revision)",
+      "source": {
+        "repo": "https://github.com/CPJKU/beat_this_live",
+        "revision": "353065f154b50442b1bddfa5c020a40f0e64c564",
+        "url": "https://cloud.cp.jku.at/public.php/dav/files/xe57reQoRJzrw9N/beat_this_live_zero.ckpt",
+        "share": "https://cloud.cp.jku.at/index.php/s/xe57reQoRJzrw9N",
+        "path": "beat_this_live_zero.ckpt"
+      },
+      "file": "beat_this_live_zero.ckpt",
+      "expected_mb": 24.2,
+      "pinned": {
+        "sha256": "f95ddc8ce271dee67b1e14a883326017dbee95ef270ffb944a2af02733ab2ccd",
+        "bytes": 25397957,
+        "provenance": {
+          "source": {
+            "repo": "https://github.com/CPJKU/beat_this_live",
+            "revision": "353065f154b50442b1bddfa5c020a40f0e64c564",
+            "url": "https://cloud.cp.jku.at/public.php/dav/files/xe57reQoRJzrw9N/beat_this_live_zero.ckpt",
+            "share": "https://cloud.cp.jku.at/index.php/s/xe57reQoRJzrw9N",
+            "path": "beat_this_live_zero.ckpt"
+          }
+        },
+        "date": "2026-12-07"
+      },
+      "attribution": {
+        "work": "Beat This! Live",
+        "creators": [
+          "Bánk Juhász",
+          "Gerhard Widmer",
+          "Jan Schlüter"
+        ],
+        "copyright": "Copyright (c) 2026 Institute of Computational Perception, JKU Linz, Austria",
+        "license_id": "MIT",
+        "license_uri": "https://github.com/CPJKU/beat_this_live/blob/main/LICENSE",
+        "license_text": "licenses/MIT-beat_this_live.txt",
+        "source_uri": "https://github.com/CPJKU/beat_this_live",
+        "citation": "Bánk Juhász, Gerhard Widmer and Jan Schlüter. \"Beat This! Live: Online Beat and Downbeat Tracking by Predicting the Future.\" Proceedings of the 27th International Society for Music Information Retrieval Conference (ISMIR), 2026. arXiv:2611.34277.",
+        "modifications": null
       }
     }
   }
