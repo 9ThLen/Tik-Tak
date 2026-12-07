@@ -249,17 +249,21 @@ def window_schedule(window: int, hop: float, edge: int, rate: int) -> WindowSche
                           frontend_future_sec=Fraction(repr(frontend_future(rate))))
 
 
-def _pass_logits(data, prefix: str, k: int) -> np.ndarray:
-    offsets = data[f"{prefix}_offsets"]
-    return data[f"{prefix}_logits"][offsets[k]:offsets[k + 1]]
+def _passes(data, prefix: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(oldest frame, offsets, concatenated logits) of every pass, read once.
+
+    An NpzFile decompresses an array again on every subscript, so reading these
+    per frame cost more than the tracker run itself.
+    """
+    return (np.asarray(data[f"{prefix}_oldest"]), np.asarray(data[f"{prefix}_offsets"]),
+            np.asarray(data[f"{prefix}_logits"]))
 
 
 def window_stream(data, window: int, hop: float, edge: int):
     rate, samples = int(data["rate"]), int(data["samples"])
-    prefix = f"w{window}_h{hop}"
-    oldest = data[f"{prefix}_oldest"]
+    oldest, offsets, logits = _passes(data, f"w{window}_h{hop}")
     delivery = build(len(data["live"]), samples, rate, window_schedule(window, hop, edge, rate))
-    values = np.array([sigmoid(_pass_logits(data, prefix, k)[frame - oldest[k]])
+    values = np.array([sigmoid(logits[offsets[k] + frame - oldest[k]])
                        for frame, k in zip(delivery.frames, delivery.passes)])
     return values, np.asarray(delivery.times()), np.asarray(delivery.emit), delivery
 
@@ -293,13 +297,13 @@ def window_tempo(logits: np.ndarray) -> float | None:
 def octave_schedule(data, window: int, hop: float, edge: int) -> list[tuple[float, float, float]]:
     """(onset, close, bpm): each pass's tempo, from its release to the next pass's."""
     rate, samples = int(data["rate"]), int(data["samples"])
-    prefix = f"w{window}_h{hop}"
+    oldest, offsets, logits = _passes(data, f"w{window}_h{hop}")
     schedule = window_schedule(window, hop, edge, rate)
     end = samples / rate
     rows = []
-    for k in range(len(data[f"{prefix}_oldest"])):
-        logits = _pass_logits(data, prefix, k)
-        usable = logits[:max(0, len(logits) - edge)]
+    for k in range(len(oldest)):
+        piece = logits[offsets[k]:offsets[k + 1]]
+        usable = piece[:max(0, len(piece) - edge)]
         bpm = window_tempo(usable)
         released = release_block(float(schedule.pass_time(k) + schedule.processing_sec), rate)
         rows.append((released * BLOCK / rate, bpm))
