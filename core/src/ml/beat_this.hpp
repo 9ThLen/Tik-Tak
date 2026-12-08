@@ -63,6 +63,53 @@ private:
     std::vector<float> spectrum_;
 };
 
+// The same features, a block of model-rate audio at a time, for the causal
+// Beat This! Live.
+//
+// Frame k is centred on sample 441k and needs the 512 samples after it, so it
+// is emitted once sample 441k + 511 has arrived: 23.2 ms after its own time.
+// The start is reflect-padded exactly as BeatThisFeatures does it, so frame for
+// frame the two agree bit for bit — same window, same transform, same scale,
+// same filterbank, same log — everywhere except the last frame or two of a
+// finite signal, which compute() builds from a reflected end this never sees.
+//
+// Real-time safe once constructed: process() allocates nothing.
+class BeatThisStreamingFeatures {
+public:
+    static constexpr std::size_t kMels = BeatThisFeatures::kMels;
+
+    BeatThisStreamingFeatures();
+
+    void reset();
+
+    // At most this many frames from `count` more samples, whatever came before.
+    static std::size_t maxFrames(std::size_t count);
+
+    // Consumes `count` samples at kModelRate and writes every frame they
+    // complete to `out`, kMels floats per frame; `out` must hold
+    // maxFrames(count) frames. Returns the number of frames written.
+    std::size_t process(const float* samples, std::size_t count, float* out);
+
+    // Frames emitted since reset().
+    std::size_t frames() const { return next_frame_; }
+
+private:
+    static constexpr std::size_t kRing = 2048;   // > one window plus a hop
+    static constexpr std::size_t kPad = BeatThisFeatures::kFftSize / 2;
+
+    void frame(std::size_t index, float* row);
+
+    dsp::Fft fft_;
+    dsp::MelFilterbank bank_;
+    std::vector<float> window_;
+    std::vector<float> ring_;      // samples by absolute index modulo kRing
+    std::vector<float> head_;      // the first kPad + 1 samples, for the reflection
+    std::vector<float> block_;
+    std::vector<float> spectrum_;
+    std::size_t received_ = 0;
+    std::size_t next_frame_ = 0;
+};
+
 // Beat and downbeat times, in seconds, from the model's per-frame logits.
 //
 // Transcribed from the reference port rather than invented, because a different

@@ -231,3 +231,48 @@ TEST(LiveMetronome, ManualModeWaitsForTheRoomThenHoldsTheTempoItWasGiven) {
     }
     EXPECT_TRUE(metronome.stats().clean());
 }
+
+// With an external front end the room reaches the tracker only through
+// observe(): the network that turns it into evidence is too slow for the audio
+// thread, so the shell runs it elsewhere. A click track captured and nothing
+// observed must leave the metronome silent — and the same track's beats,
+// observed, must make it click on them.
+TEST(LiveMetronome, AnExternalFrontEndHearsOnlyWhatItIsTold) {
+    LiveMetronomeConfig deaf_cfg = config();
+    deaf_cfg.external_front_end = true;
+    deaf_cfg.gate_own_clicks = false;
+    LiveMetronome deaf(deaf_cfg);
+    deaf.start();
+    const std::vector<float> room = tiktak::test::clickTrack(120.0, 12.0, kRate);
+    EXPECT_TRUE(run(deaf, room).empty());
+
+    LiveMetronomeConfig told_cfg = deaf_cfg;
+    tiktak::tracking::tuneForBeatThisLive(told_cfg.tracker);
+    LiveMetronome told(told_cfg);
+    told.start();
+    std::vector<float> out(kBlock);
+    std::vector<double> clicks;
+    double next_frame = 0.0;
+    for (std::size_t i = 0; i + kBlock <= room.size(); i += kBlock) {
+        const double time = static_cast<double>(i) / kRate;
+        told.capture(time, room.data() + i, kBlock);
+        // What a beat tracker's network would say about this track: a beat
+        // every 25 frames, on the clicks.
+        for (; next_frame < (time + static_cast<double>(kBlock) / kRate) * 50.0; next_frame += 1.0) {
+            const bool on = std::fmod(next_frame, 25.0) == 0.0;
+            told.observe(next_frame / 50.0, on ? 0.95 : 0.02, 0.0);
+        }
+        std::fill(out.begin(), out.end(), 0.0f);
+        told.process(time, out.data(), kBlock);
+        for (std::size_t s = 0; s < kBlock; ++s) {
+            if (std::fabs(out[s]) > 1e-4f &&
+                (clicks.empty() || time + static_cast<double>(s) / kRate - clicks.back() > 0.1)) {
+                clicks.push_back(time + static_cast<double>(s) / kRate);
+            }
+        }
+    }
+    ASSERT_GE(clicks.size(), 8u);
+    for (std::size_t i = clicks.size() - 6; i < clicks.size(); ++i) {
+        EXPECT_LT(offGrid(clicks[i], 120.0, 0.0), 0.03) << clicks[i];
+    }
+}

@@ -116,4 +116,63 @@ std::vector<float> Resampler::apply(const float* samples, std::size_t count) con
     return out;
 }
 
+StreamingResampler::StreamingResampler(double fromRate, double toRate)
+    : design_(fromRate, toRate) {
+    // Enough history for the widest tap span of any output, plus the sample
+    // that just arrived.
+    const std::size_t span =
+        design_.up() == design_.down() ? 1 : design_.taps() / design_.up() + 2;
+    history_.assign(span, 0.0f);
+}
+
+void StreamingResampler::reset() {
+    std::fill(history_.begin(), history_.end(), 0.0f);
+    received_ = 0;
+    next_ = 0;
+}
+
+std::size_t StreamingResampler::maxOutput(std::size_t count) const {
+    if (design_.up() == design_.down()) return count;
+    return (count * design_.up()) / design_.down() + 2;
+}
+
+std::size_t StreamingResampler::process(const float* in, std::size_t count, float* out) {
+    if (in == nullptr || count == 0 || out == nullptr) return 0;
+    if (design_.up() == design_.down()) {
+        std::copy(in, in + count, out);
+        received_ += static_cast<long long>(count);
+        return count;
+    }
+
+    const auto up = static_cast<long long>(design_.up());
+    const auto down = static_cast<long long>(design_.down());
+    const auto half = static_cast<long long>(design_.half());
+    const auto taps = static_cast<long long>(design_.taps());
+    const auto ring = static_cast<long long>(history_.size());
+    const std::vector<double>& filter = design_.filter();
+
+    std::size_t written = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        history_[static_cast<std::size_t>(received_ % ring)] = in[i];
+        ++received_;
+        // Emit every output whose last input (k = centre / up) has now arrived.
+        for (;;) {
+            const long long centre = next_ * down + half;
+            const long long last = centre / up;
+            if (last > received_ - 1) break;
+            long long first = (centre - taps + 1 + up - 1) / up;
+            first = std::max<long long>(first, 0);
+            double sum = 0.0;
+            for (long long k = first; k <= last; ++k) {
+                const long long tap = centre - k * up;
+                sum += filter[static_cast<std::size_t>(tap)] *
+                       static_cast<double>(history_[static_cast<std::size_t>(k % ring)]);
+            }
+            out[written++] = static_cast<float>(sum);
+            ++next_;
+        }
+    }
+    return written;
+}
+
 }  // namespace tiktak::dsp

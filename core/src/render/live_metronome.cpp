@@ -68,7 +68,7 @@ void LiveMetronome::silence() {
 
 void LiveMetronome::capture(double stream_time_sec, const float* samples, std::size_t n) {
     if (!canceller_.enabled()) {
-        tracker_.process(stream_time_sec, samples, n);
+        if (!config_.external_front_end) tracker_.process(stream_time_sec, samples, n);
         if (heard_observer_ != nullptr && samples != nullptr) {
             heard_observer_(heard_context_, stream_time_sec, samples, n);
         }
@@ -82,7 +82,7 @@ void LiveMetronome::capture(double stream_time_sec, const float* samples, std::s
         const std::size_t count = std::min(n - done, scratch_.size());
         const double at = stream_time_sec + static_cast<double>(done) / rate;
         canceller_.heard(std::llround(at * rate), samples + done, scratch_.data(), count);
-        tracker_.process(at, scratch_.data(), count);
+        if (!config_.external_front_end) tracker_.process(at, scratch_.data(), count);
         if (heard_observer_ != nullptr) {
             heard_observer_(heard_context_, at, scratch_.data(), count);
         }

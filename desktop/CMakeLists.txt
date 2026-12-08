@@ -56,6 +56,19 @@ if(TARGET tiktak_decode)
     target_compile_definitions(tiktak PRIVATE TIKTAK_HAVE_DECODE=1)
 endif()
 
+# `listen --beat-this-live` runs a network through ONNX Runtime, which only a
+# build with TIKTAK_BUILD_ML=ON has. Without it the option is refused, not
+# quietly replaced by another front end.
+if(TARGET tiktak_ml)
+    target_link_libraries(tiktak PRIVATE tiktak_ml)
+    target_compile_definitions(tiktak PRIVATE TIKTAK_HAVE_ML=1)
+    foreach(runtime IN LISTS TIKTAK_ORT_RUNTIME_FILES)
+        add_custom_command(TARGET tiktak POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${runtime}" "$<TARGET_FILE_DIR:tiktak>")
+    endforeach()
+endif()
+
 if(MSVC)
     target_compile_options(tiktak PRIVATE /W4)
 else()

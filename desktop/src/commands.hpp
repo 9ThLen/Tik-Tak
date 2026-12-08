@@ -53,6 +53,11 @@ struct Options {
     bool tap_mic = false;
     std::string model_path;          // BeatNet weights; empty = spectral flux
 
+    // `listen`: Beat This! Live's step graph (models/export_beat_this_live.py)
+    // as the front end instead, run on a worker thread; frames per network call.
+    std::string beat_this_live_path;
+    std::size_t beat_this_live_chunk = 1;
+
     // `listen`: the click cannot reach the microphone, so it is not gated out
     // of what the tracker hears. Gating without a click to keep out only
     // blinds the tracker around the beats it predicted.

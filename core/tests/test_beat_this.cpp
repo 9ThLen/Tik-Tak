@@ -297,3 +297,47 @@ TEST(RunChunked, OneFailedChunkIsNoAnswerRatherThanHalfOfOne) {
     EXPECT_FALSE(tiktak::ml::runChunked(nullptr, frames, kMels, &echoChunk, &echo, out));
     EXPECT_FALSE(tiktak::ml::runChunked(mel.data(), 0, kMels, &echoChunk, &echo, out));
 }
+
+// ------------------------------------------------------------- streaming ----
+
+// Beat This! Live reads the same features as the file path, frame by frame as
+// the audio arrives. Bit for bit, not approximately: the same window, the same
+// transform and the same reflection at the start, so the only frames that can
+// differ are the last one or two of a finite signal, which compute() builds
+// from a reflected end the stream never has.
+TEST(BeatThisStreamingFeatures, AgreesWithTheWholeSignalBitForBit) {
+    const std::vector<float> x = clickTrack(118.0, 4.0, BeatThisFeatures::kModelRate);
+    BeatThisFeatures whole;
+    const std::vector<float> reference = whole.compute(x.data(), x.size());
+
+    tiktak::ml::BeatThisStreamingFeatures stream;
+    static constexpr std::size_t kBlocks[] = {1, 441, 512, 2000, 13, 7000};
+    std::vector<float> got;
+    std::vector<float> scratch;
+    std::size_t next = 0;
+    for (std::size_t i = 0; i < x.size(); ++next) {
+        const std::size_t n = std::min(kBlocks[next % 6], x.size() - i);
+        scratch.assign(tiktak::ml::BeatThisStreamingFeatures::maxFrames(n) * 128, 0.0f);
+        const std::size_t frames = stream.process(x.data() + i, n, scratch.data());
+        got.insert(got.end(), scratch.begin(),
+                   scratch.begin() + static_cast<std::ptrdiff_t>(frames * 128));
+        i += n;
+    }
+    ASSERT_LE(got.size(), reference.size());
+    EXPECT_LE(reference.size() / 128 - got.size() / 128, 2u);
+    EXPECT_EQ(stream.frames(), got.size() / 128);
+    for (std::size_t i = 0; i < got.size(); ++i) {
+        ASSERT_EQ(got[i], reference[i]) << "frame " << i / 128 << ", band " << i % 128;
+    }
+}
+
+// Frame 0 is centred on sample 0 and its window reaches sample 511 — but its
+// reflected start reads sample 512, so it cannot be computed one sample
+// earlier than that without inventing it.
+TEST(BeatThisStreamingFeatures, TheFirstFrameWaitsForSample512) {
+    const std::vector<float> x = sine(600, 440.0, BeatThisFeatures::kModelRate);
+    tiktak::ml::BeatThisStreamingFeatures stream;
+    std::vector<float> out(tiktak::ml::BeatThisStreamingFeatures::maxFrames(600) * 128);
+    EXPECT_EQ(stream.process(x.data(), 512, out.data()), 0u);
+    EXPECT_EQ(stream.process(x.data() + 512, 1, out.data()), 1u);
+}

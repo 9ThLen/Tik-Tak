@@ -38,11 +38,47 @@ public:
     std::size_t down() const { return down_; }
     std::size_t taps() const { return filter_.size(); }
 
+    // The design itself, for StreamingResampler, which evaluates the same sum.
+    const std::vector<double>& filter() const { return filter_; }
+    std::size_t half() const { return half_; }
+
 private:
     std::size_t up_ = 1;
     std::size_t down_ = 1;
     std::vector<double> filter_;   // prototype low-pass, already scaled by up_
     std::size_t half_ = 0;         // the prototype's group delay, in taps
+};
+
+// The same resampler, fed a block at a time.
+//
+// Written for the live path, where the signal never ends: Beat This! Live wants
+// 22050 Hz from a 48 kHz microphone. Output n is the same sum Resampler::apply
+// evaluates, over the same taps in the same order, so the two agree bit for bit
+// wherever apply() had every input it needed — everything but the last ~half a
+// millisecond of a finite signal, where apply() truncates and this has not yet
+// produced the sample at all.
+//
+// An output is emitted as soon as its last input has arrived, which is
+// half()/up() input samples after its own time: 22 samples, 0.45 ms, at 48 kHz.
+// Real-time safe once constructed: process() allocates nothing.
+class StreamingResampler {
+public:
+    StreamingResampler(double fromRate, double toRate);
+
+    void reset();
+
+    // At most this many outputs from `count` more inputs, whatever came before.
+    std::size_t maxOutput(std::size_t count) const;
+
+    // Consumes `count` inputs and writes every output they complete to `out`,
+    // which must hold maxOutput(count). Returns how many were written.
+    std::size_t process(const float* in, std::size_t count, float* out);
+
+private:
+    Resampler design_;
+    std::vector<float> history_;   // ring of the last history_.size() inputs
+    long long received_ = 0;       // inputs consumed so far
+    long long next_ = 0;           // the next output index
 };
 
 }  // namespace tiktak::dsp

@@ -41,6 +41,11 @@ LiveConfig liveConfigFor(double sample_rate) {
     return out;
 }
 
+void tuneForBeatThisLive(LiveConfig& config) {
+    config.filter.observation_gain = 18.0;
+    config.filter.prior_rate = 1.6;
+}
+
 ParticleFilterConfig LiveTracker::resolveFilter(const LiveConfig& config) {
     ParticleFilterConfig out = config.filter;
 
