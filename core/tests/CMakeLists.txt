@@ -21,6 +21,7 @@ add_executable(tiktak_core_tests
     test_resample.cpp
     test_beatnet.cpp
     test_beat_this.cpp
+    test_beat_this_live.cpp
     test_matched.cpp
     test_odf.cpp
     test_scheduler.cpp

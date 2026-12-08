@@ -26,6 +26,7 @@ add_library(tiktak_core STATIC
     src/dsp/resample.cpp
     src/ml/beatnet.cpp
     src/ml/beat_this.cpp
+    src/ml/beat_this_live.cpp
     src/schedule/scheduler.cpp
     src/dsp/matched.cpp
     src/dsp/odf.cpp
@@ -179,7 +180,7 @@ if(TIKTAK_BUILD_ML)
     FetchContent_Declare(onnxruntime URL "${TIKTAK_ORT_URL}" URL_HASH "${TIKTAK_ORT_HASH}")
     FetchContent_MakeAvailable(onnxruntime)
 
-    add_library(tiktak_ml STATIC src/ml/beat_this_session.cpp)
+    add_library(tiktak_ml STATIC src/ml/beat_this_session.cpp src/ml/beat_this_live_session.cpp)
     target_link_libraries(tiktak_ml PUBLIC tiktak_core)
     target_include_directories(tiktak_ml PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     # SYSTEM, so the runtime's own headers are not held to this project's

@@ -67,6 +67,8 @@
 #if TIKTAK_HAVE_ML
 #include "ml/beat_this.hpp"
 #include "ml/beat_this_session.hpp"
+#include "ml/beat_this_live.hpp"
+#include "ml/beat_this_live_session.hpp"
 #endif
 #include "analysis/offline.hpp"
 #include "render/click.hpp"
@@ -727,6 +729,25 @@ int main(int argc, char** argv) {
     // resamples to the model's rate, runs the network and picks the peaks —
     // the same code an app would run, not a research approximation of it.
     std::string beat_this_path;
+    // Beat This! Live as the tracker's front end, end to end through the core:
+    // streaming resampler and log-mel, the ONNX step, the tracker. Frames are
+    // released `beat_this_live_delay` after their own time (default: half the
+    // mel window, plus the measured 6.1 ms a step, plus 20 ms when the audio
+    // has to be resampled) — the schedule research/eval/live_vs_window.py
+    // registered, so the two can be compared on the same blocks.
+    std::string beat_this_live_path;
+    double beat_this_live_chunk = 1.0;
+    double beat_this_live_delay = -1.0;
+    double beat_this_live_shift = 1.0;
+    bool beat_this_live_untuned = false;
+#if TIKTAK_HAVE_ML
+    std::size_t live_network_frames = 0;
+    bool live_network_failed = false;
+    // With --dump-activation: every observation the front end produced, its
+    // time, both probabilities and the block that released it, so the run can
+    // be checked against a replay of the same evidence.
+    std::vector<double> live_dump_times, live_dump_beat, live_dump_downbeat, live_dump_emit;
+#endif
     // The product's learned file path: the analyser itself runs Beat This!
     // through the seam a phone would use, so bpm, metre, bar lines and margins
     // all come from one decision. --beat-this, the research seam, only swaps
@@ -1032,6 +1053,27 @@ int main(int argc, char** argv) {
             activation_model_timing = true;
             continue;
         }
+        if (std::strcmp(argv[i], "--beat-this-live") == 0) {
+            if (i + 1 >= argc) { std::fprintf(stderr, "--beat-this-live needs a model\n"); return 2; }
+            beat_this_live_path = argv[++i];
+            live = true;
+            continue;
+        }
+        if (std::strcmp(argv[i], "--beat-this-live-chunk") == 0 ||
+            std::strcmp(argv[i], "--beat-this-live-delay") == 0 ||
+            std::strcmp(argv[i], "--beat-this-live-shift") == 0) {
+            if (i + 1 >= argc) { std::fprintf(stderr, "%s needs a value\n", argv[i]); return 2; }
+            const double value = std::atof(argv[i + 1]);
+            if (std::strcmp(argv[i], "--beat-this-live-chunk") == 0) beat_this_live_chunk = value;
+            else if (std::strcmp(argv[i], "--beat-this-live-delay") == 0) beat_this_live_delay = value;
+            else beat_this_live_shift = value;
+            ++i;
+            continue;
+        }
+        if (std::strcmp(argv[i], "--beat-this-live-untuned") == 0) {
+            beat_this_live_untuned = true;
+            continue;
+        }
         if (std::strcmp(argv[i], "--beat-this") == 0) {
             if (i + 1 >= argc) { std::fprintf(stderr, "--beat-this needs a model\n"); return 2; }
             beat_this_path = argv[++i];
@@ -1291,6 +1333,11 @@ int main(int argc, char** argv) {
                      "                     1 is the default and what everything before\n"
                      "                     the octave-veto work was measured at\n"
                      "  --live-anchor-veto <file> onset close committed_bpm rows\n"
+                     "  --beat-this-live <onnx>   Beat This! Live step graph as the live front end\n"
+                     "                            (tuned tracker unless --beat-this-live-untuned)\n"
+                     "  --beat-this-live-chunk N  frames per network call (1)\n"
+                     "  --beat-this-live-delay S  release S after each frame's time (registered schedule)\n"
+                     "  --beat-this-live-shift N  label shift of the checkpoint (1; 3 for Zero)\n"
                      "  --live-margin-abstain    publish nothing while the margin is weak\n"
                      "                           (a diagnostic bound, not a shippable mode)\n"
                      "  --live-activation <file> [--activation-fps N]\n"
@@ -1632,8 +1679,20 @@ int main(int argc, char** argv) {
         live = true;
     }
     if (live) {
+#if !TIKTAK_HAVE_ML
+        if (!beat_this_live_path.empty()) {
+            // Not a silent fall back to spectral flux: that would be a
+            // different front end reported under this one's name.
+            std::fprintf(stderr, "--beat-this-live needs a build with TIKTAK_BUILD_ML=ON\n");
+            return 2;
+        }
+#endif
         tiktak::tracking::LiveConfig live_config;
         live_config.odf = config.odf;
+        // Before the explicit flags, so any of them can still override it.
+        if (!beat_this_live_path.empty() && !beat_this_live_untuned) {
+            tiktak::tracking::tuneForBeatThisLive(live_config);
+        }
         if (live_lock > 0.0) live_config.lock_confidence = live_lock;
         if (live_release > 0.0) live_config.release_confidence = live_release;
         if (live_prior_centre > 0.0) {
@@ -1821,6 +1880,65 @@ int main(int argc, char** argv) {
             }
         };
 
+#if TIKTAK_HAVE_ML
+        tiktak::ml::BeatThisLiveSession live_session;
+        if (!beat_this_live_path.empty()) {
+            if (!live_session.open(beat_this_live_path)) {
+                std::fprintf(stderr, "%s\n", live_session.reason().c_str());
+                return 1;
+            }
+            tiktak::ml::BeatThisLiveConfig front_config;
+            front_config.capture_rate = rate;
+            front_config.chunk_frames = static_cast<std::size_t>(std::max(1.0, beat_this_live_chunk));
+            front_config.label_shift = static_cast<int>(beat_this_live_shift);
+            tiktak::ml::BeatThisLiveFrontEnd front(
+                front_config, &tiktak::ml::BeatThisLiveSession::runStep, &live_session);
+            const double delay =
+                beat_this_live_delay >= 0.0
+                    ? beat_this_live_delay
+                    : 512.0 / 22050.0 + 0.0061 + (std::fabs(rate - 22050.0) < 1e-6 ? 0.0 : 0.020);
+            struct Pending { double time, beat, downbeat, release; };
+            struct Queue {
+                std::deque<Pending> items;
+                double shift_sec = 0.0;
+                double delay = 0.0;
+                static void sink(void* context, double time_sec, double beat, double downbeat) {
+                    auto* self = static_cast<Queue*>(context);
+                    // Released `delay` after the frame's own time, which is
+                    // the observation time less the label shift.
+                    self->items.push_back(
+                        {time_sec, beat, downbeat, time_sec - self->shift_sec + self->delay});
+                }
+            } queue;
+            queue.shift_sec = beat_this_live_shift / tiktak::ml::BeatThisLiveFrontEnd::kFrameRate;
+            queue.delay = delay;
+            for (std::size_t pos = 0; pos < samples.size(); pos += kLiveBlock) {
+                const std::size_t take = std::min(kLiveBlock, samples.size() - pos);
+                const double block_start = now;
+                now += static_cast<double>(take) / rate;
+                ++beat_audit.block_index;
+                anchor_veto_schedule.decision_time_sec = now;
+                online_policy.decision_time_sec = now;
+                if (!front.process(block_start, samples.data() + pos, take, &Queue::sink, &queue)) {
+                    live_network_failed = true;
+                }
+                while (!queue.items.empty() && queue.items.front().release <= now + 1e-9) {
+                    const Pending& p = queue.items.front();
+                    if (dump_activation) {
+                        live_dump_times.push_back(p.time);
+                        live_dump_beat.push_back(p.beat);
+                        live_dump_downbeat.push_back(p.downbeat);
+                        live_dump_emit.push_back(static_cast<double>(beat_audit.block_index));
+                    }
+                    if (live_bars) tracker.observe(p.time, p.beat, p.downbeat);
+                    else tracker.observe(p.time, p.beat);
+                    queue.items.pop_front();
+                }
+                poll();
+            }
+            live_network_frames = static_cast<std::size_t>(front.position());
+        } else
+#endif
         if (!activation.empty()) {
             // Driven by a block clock, not by the frame index, so that this
             // path and the audio path below ask takeBeat the same question at
@@ -2222,6 +2340,27 @@ int main(int argc, char** argv) {
         // and the only way to tell a tracker that lost the grid from one that
         // found it too late — which look identical in the beat list.
         std::printf("  \"live_frames\": %zu,\n", live_stats.frames);
+#if TIKTAK_HAVE_ML
+        if (!beat_this_live_path.empty()) {
+            std::printf("  \"beat_this_live_frames\": %zu,\n", live_network_frames);
+            std::printf("  \"beat_this_live_failed\": %s,\n", live_network_failed ? "true" : "false");
+            if (dump_activation) {
+                const auto dump = [](const char* name, const std::vector<double>& values,
+                                     const char* format) {
+                    std::printf("  \"%s\": [", name);
+                    for (std::size_t i = 0; i < values.size(); ++i) {
+                        std::printf(i == 0 ? "" : ",");
+                        std::printf(format, values[i]);
+                    }
+                    std::printf("],\n");
+                };
+                dump("beat_this_live_times", live_dump_times, "%.17g");
+                dump("beat_this_live_beat", live_dump_beat, "%.17g");
+                dump("beat_this_live_downbeat", live_dump_downbeat, "%.17g");
+                dump("beat_this_live_emit", live_dump_emit, "%.0f");
+            }
+        }
+#endif
         std::printf("  \"live_gated\": %zu,\n", live_stats.gated);
         std::printf("  \"live_beats\": %zu,\n", live_stats.beats);
         std::printf("  \"live_beats_late\": %zu,\n", live_stats.beats_late);

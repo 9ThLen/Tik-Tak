@@ -73,6 +73,76 @@ std::vector<float> BeatThisFeatures::compute(const float* samples, std::size_t c
     return out;
 }
 
+BeatThisStreamingFeatures::BeatThisStreamingFeatures()
+    : fft_(BeatThisFeatures::kFftSize),
+      bank_(BeatThisFeatures::kFftSize, BeatThisFeatures::kModelRate, kMels,
+            BeatThisFeatures::kMinHz, BeatThisFeatures::kMaxHz, dsp::MelScale::Slaney),
+      window_(BeatThisFeatures::kFftSize),
+      ring_(kRing, 0.0f),
+      head_(kPad + 1, 0.0f),
+      block_(BeatThisFeatures::kFftSize, 0.0f),
+      spectrum_(BeatThisFeatures::kFftSize / 2 + 1, 0.0f) {
+    // The same expression as BeatThisFeatures, so the same floats.
+    for (std::size_t n = 0; n < BeatThisFeatures::kFftSize; ++n) {
+        window_[n] = static_cast<float>(
+            0.5 * (1.0 - std::cos(2.0 * kPi * static_cast<double>(n) /
+                                  static_cast<double>(BeatThisFeatures::kFftSize))));
+    }
+}
+
+void BeatThisStreamingFeatures::reset() {
+    std::fill(ring_.begin(), ring_.end(), 0.0f);
+    std::fill(head_.begin(), head_.end(), 0.0f);
+    received_ = 0;
+    next_frame_ = 0;
+}
+
+std::size_t BeatThisStreamingFeatures::maxFrames(std::size_t count) {
+    return count / BeatThisFeatures::kHopSize + 2;
+}
+
+void BeatThisStreamingFeatures::frame(std::size_t index, float* row) {
+    // Window n of frame k reads padded sample 441k + n, which is original
+    // sample j = 441k + n - 512; before the start that is the reflection
+    // samples[-j], exactly as compute() pads it.
+    const long long start = static_cast<long long>(index * BeatThisFeatures::kHopSize) -
+                            static_cast<long long>(kPad);
+    for (std::size_t n = 0; n < BeatThisFeatures::kFftSize; ++n) {
+        const long long j = start + static_cast<long long>(n);
+        const float x = j < 0 ? head_[static_cast<std::size_t>(-j)]
+                              : ring_[static_cast<std::size_t>(j) % kRing];
+        block_[n] = x * window_[n];
+    }
+    const float scale = 1.0f / std::sqrt(static_cast<float>(BeatThisFeatures::kFftSize));
+    fft_.magnitudeReal(block_.data(), spectrum_.data());
+    for (float& v : spectrum_) v *= scale;
+    bank_.apply(spectrum_.data(), row);
+    for (std::size_t m = 0; m < kMels; ++m) {
+        const double energy = std::max(static_cast<double>(row[m]), BeatThisFeatures::kFloor);
+        row[m] = static_cast<float>(std::log1p(BeatThisFeatures::kLogMultiplier * energy));
+    }
+}
+
+std::size_t BeatThisStreamingFeatures::process(const float* samples, std::size_t count,
+                                               float* out) {
+    if (samples == nullptr || count == 0 || out == nullptr) return 0;
+    std::size_t written = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (received_ < head_.size()) head_[received_] = samples[i];
+        ring_[received_ % kRing] = samples[i];
+        ++received_;
+        // Frame k is complete once original sample 441k + 511 is in — and frame
+        // 0 one sample later, because its reflected start reads sample 512.
+        while (next_frame_ * BeatThisFeatures::kHopSize + kPad <= received_ &&
+               (next_frame_ > 0 || received_ > kPad)) {
+            frame(next_frame_, out + written * kMels);
+            ++written;
+            ++next_frame_;
+        }
+    }
+    return written;
+}
+
 namespace {
 
 // Frame indices where the logit is the maximum of the seven-frame window

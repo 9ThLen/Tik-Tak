@@ -16,6 +16,14 @@
 #include "tap.hpp"
 #include "dsp/matched.hpp"
 #include "ml/beatnet.hpp"
+#if TIKTAK_HAVE_ML
+#include <array>
+#include <functional>
+#include <memory>
+
+#include "ml/beat_this_live.hpp"
+#include "ml/beat_this_live_session.hpp"
+#endif
 #include "tracking/live.hpp"
 #include "render/click.hpp"
 #include "render/metronome.hpp"
@@ -118,8 +126,137 @@ void reportPlayerStats(const tiktak::render::TrackPlayer::Stats& stats) {
 
 #endif  // TIKTAK_HAVE_DECODE
 
+#if TIKTAK_HAVE_ML
+
+// Beat This! Live off the audio thread.
+//
+// The network costs about 6 ms a frame on one laptop core, and an audio
+// callback is a few milliseconds long, so it cannot run there. The callback
+// hands the cleaned capture to a worker through one ring and takes the
+// observations back through another; the tracker never leaves the audio
+// thread. Both rings are fixed size and lock-free, single producer and single
+// consumer: the audio thread allocates nothing and waits for nothing, and when
+// a ring is full the newest item is dropped and counted rather than grown.
+template <typename T>
+class SpscRing {
+public:
+    explicit SpscRing(std::size_t capacity) : items_(capacity + 1) {}
+
+    bool push(const T& item) {
+        const std::size_t head = head_.load(std::memory_order_relaxed);
+        const std::size_t next = (head + 1) % items_.size();
+        if (next == tail_.load(std::memory_order_acquire)) return false;
+        items_[head] = item;
+        head_.store(next, std::memory_order_release);
+        return true;
+    }
+
+    bool pop(T& item) {
+        const std::size_t tail = tail_.load(std::memory_order_relaxed);
+        if (tail == head_.load(std::memory_order_acquire)) return false;
+        item = items_[tail];
+        tail_.store((tail + 1) % items_.size(), std::memory_order_release);
+        return true;
+    }
+
+private:
+    std::vector<T> items_;
+    std::atomic<std::size_t> head_{0};
+    std::atomic<std::size_t> tail_{0};
+};
+
+struct AudioChunk {
+    double time = 0.0;
+    std::size_t count = 0;
+    std::array<float, 512> samples{};
+};
+
+struct LiveObservation {
+    double time = 0.0;
+    double beat = 0.0;
+    double downbeat = 0.0;
+};
+
+struct LiveFeed {
+    explicit LiveFeed(double sample_rate)
+        : audio(static_cast<std::size_t>(4.0 * sample_rate / 512.0) + 16),
+          observations(4096),
+          rate(sample_rate) {}
+
+    SpscRing<AudioChunk> audio;              // audio thread -> worker, four seconds
+    SpscRing<LiveObservation> observations;  // worker -> audio thread
+    std::atomic<bool> stop{false};
+    std::atomic<std::size_t> chunks_dropped{0};
+    std::atomic<std::size_t> observations_dropped{0};
+    std::atomic<std::size_t> restarts{0};
+    double rate;
+
+    // The worker's alone.
+    std::size_t frames = 0;
+    double busy_sec = 0.0;
+
+    // LiveMetronome's heard observer: the capture with our own click taken
+    // out. Called on the audio thread.
+    static void heard(void* context, double time_sec, const float* samples, std::size_t n) {
+        auto* self = static_cast<LiveFeed*>(context);
+        for (std::size_t done = 0; done < n;) {
+            AudioChunk chunk;
+            chunk.count = std::min<std::size_t>(chunk.samples.size(), n - done);
+            chunk.time = time_sec + static_cast<double>(done) / self->rate;
+            std::copy(samples + done, samples + done + chunk.count, chunk.samples.begin());
+            if (!self->audio.push(chunk)) {
+                self->chunks_dropped.fetch_add(1, std::memory_order_relaxed);
+            }
+            done += chunk.count;
+        }
+    }
+
+    // The front end's sink. Called on the worker.
+    static void sink(void* context, double time_sec, double beat, double downbeat) {
+        auto* self = static_cast<LiveFeed*>(context);
+        ++self->frames;
+        if (!self->observations.push({time_sec, beat, downbeat})) {
+            self->observations_dropped.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+};
+
+void runLiveWorker(LiveFeed& feed, tiktak::ml::BeatThisLiveFrontEnd& front) {
+    AudioChunk chunk;
+    double expected = -1.0;
+    while (!feed.stop.load(std::memory_order_acquire)) {
+        if (!feed.audio.pop(chunk)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        // The front end's clock counts samples from its first block. A gap —
+        // a chunk dropped from a full ring, or a device that skipped — would
+        // put every later frame at the wrong time, so it starts again instead.
+        if (expected >= 0.0 && std::fabs(chunk.time - expected) > 0.002) {
+            front.reset();
+            feed.restarts.fetch_add(1, std::memory_order_relaxed);
+        }
+        expected = chunk.time + static_cast<double>(chunk.count) / feed.rate;
+        const auto began = std::chrono::steady_clock::now();
+        if (!front.process(chunk.time, chunk.samples.data(), chunk.count, &LiveFeed::sink, &feed)) {
+            feed.restarts.fetch_add(1, std::memory_order_relaxed);
+        }
+        feed.busy_sec +=
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    }
+}
+
+void observeNow(void* context, double time_sec, double beat, double downbeat) {
+    static_cast<tiktak::render::LiveMetronome*>(context)->observe(time_sec, beat, downbeat);
+}
+
+#endif  // TIKTAK_HAVE_ML
+
 struct ListenState {
     tiktak::render::LiveMetronome* metronome = nullptr;
+#if TIKTAK_HAVE_ML
+    LiveFeed* feed = nullptr;
+#endif
 };
 
 // The one callback of a duplex device: the room comes in, the click goes out,
@@ -129,6 +266,16 @@ void listenCallback(void* user, double stream_time_sec, const float* input, floa
                     std::size_t frames) {
     auto* state = static_cast<ListenState*>(user);
     if (input != nullptr) state->metronome->capture(stream_time_sec, input, frames);
+#if TIKTAK_HAVE_ML
+    // Whatever the worker has finished since the last callback, before the
+    // beats for this buffer are asked for.
+    if (state->feed != nullptr) {
+        LiveObservation o;
+        while (state->feed->observations.pop(o)) {
+            state->metronome->observe(o.time, o.beat, o.downbeat);
+        }
+    }
+#endif
     state->metronome->process(stream_time_sec, output, frames);
 }
 
@@ -548,6 +695,19 @@ bool parseOptions(const std::vector<std::string>& args, Options& options, std::s
         } else if (arg == "--alone-listen-ms") {
             if (!need(value)) return false;
             options.alone_listen_ms = value;
+        } else if (arg == "--beat-this-live") {
+            if (!has_value) {
+                error = arg + " needs a path";
+                return false;
+            }
+            options.beat_this_live_path = args[++i];
+        } else if (arg == "--beat-this-live-chunk") {
+            if (!need(value)) return false;
+            if (value < 1.0 || value > 512.0) {
+                error = arg + " is a number of frames, 1 to 512";
+                return false;
+            }
+            options.beat_this_live_chunk = static_cast<std::size_t>(value);
         } else if (arg == "--model") {
             if (!has_value) {
                 error = arg + " needs a path";
@@ -667,6 +827,10 @@ void printUsage() {
         "  --manual N         manual + sync: hold N BPM, take only the phase from\n"
         "                     the room; plays nothing until it finds one (0)\n"
         "  --no-click         listen and report, play nothing\n"
+        "  --beat-this-live PATH  Beat This! Live step graph (.onnx) as the front\n"
+        "                     end, on a worker thread; needs a build with\n"
+        "                     TIKTAK_BUILD_ML=ON\n"
+        "  --beat-this-live-chunk N  frames per network call (1)\n"
         "\n"
         "`listen` follows the room: the tracker predicts each beat and the click\n"
         "goes out early by the round trip, so it is heard on the beat. Pass the\n"
@@ -1023,6 +1187,36 @@ int cmdListen(const Options& options) {
     cfg.gate_own_clicks = !options.headphones && !options.subtract;
     cfg.subtract_own_clicks = options.subtract && !options.headphones;
     cfg.gate_when_alone = !options.no_alone_gate;
+
+    const bool learned_live = !options.beat_this_live_path.empty();
+#if TIKTAK_HAVE_ML
+    if (learned_live) {
+        if (!options.model_path.empty()) {
+            std::fprintf(stderr, "tiktak: --beat-this-live and --model are two front ends; pick one\n");
+            return 2;
+        }
+        // The tracker hears the room only through the network, and with the
+        // settings it was measured with for this network.
+        cfg.external_front_end = true;
+        tiktak::tracking::tuneForBeatThisLive(cfg.tracker);
+    }
+    tiktak::ml::BeatThisLiveSession live_session;
+    if (learned_live && !live_session.open(options.beat_this_live_path)) {
+        std::fprintf(stderr, "tiktak: %s\n", live_session.reason().c_str());
+        return 1;
+    }
+    tiktak::ml::BeatThisLiveConfig live_config;
+    live_config.capture_rate = rate;
+    live_config.chunk_frames = options.beat_this_live_chunk;
+    tiktak::ml::BeatThisLiveFrontEnd live_front(
+        live_config, &tiktak::ml::BeatThisLiveSession::runStep, &live_session);
+#else
+    if (learned_live) {
+        std::fprintf(stderr, "tiktak: --beat-this-live needs a build with TIKTAK_BUILD_ML=ON\n");
+        return 2;
+    }
+#endif
+
     if (!cfg.valid()) {
         std::fprintf(stderr, "tiktak: those settings do not make a live metronome\n");
         return 2;
@@ -1036,7 +1230,8 @@ int cmdListen(const Options& options) {
     LiveMetronome metronome = weights.valid() ? LiveMetronome(cfg, model, 1)
                                               : LiveMetronome(cfg);
     std::printf("front end: %s; own click %s\n",
-                metronome.usingModel() ? "BeatNet" : "spectral flux",
+                learned_live ? "Beat This! Live"
+                             : (metronome.usingModel() ? "BeatNet" : "spectral flux"),
                 cfg.gate_own_clicks ? "gated (loudspeaker)" : "not gated (headphones)");
     if (options.manual_bpm > 0.0) {
         // Manual + sync: the tempo is not up for discussion, and the room is
@@ -1063,6 +1258,17 @@ int cmdListen(const Options& options) {
             const std::size_t n = std::min(kBlock, total - i);
             const double time = static_cast<double>(i) / rate;
             metronome.capture(time, room.data() + i, n);
+#if TIKTAK_HAVE_ML
+            // Against a virtual clock there is no audio thread to keep the
+            // network off, so it runs here and its frames are observed as soon
+            // as they exist: the file path measures the front end, not a
+            // worker's scheduling.
+            if (learned_live &&
+                !live_front.process(time, room.data() + i, n, &observeNow, &metronome)) {
+                std::fprintf(stderr, "tiktak: %s\n", live_session.reason().c_str());
+                return 1;
+            }
+#endif
 
             // The track is written under the click so the result can be
             // listened to: a click that is off the beat is obvious in a second
@@ -1087,6 +1293,25 @@ int cmdListen(const Options& options) {
     }
 
     state.metronome = &metronome;
+#if TIKTAK_HAVE_ML
+    std::unique_ptr<LiveFeed> feed;
+    std::thread worker;
+    if (learned_live) {
+        feed = std::make_unique<LiveFeed>(rate);
+        metronome.setHeardObserver(&LiveFeed::heard, feed.get());
+        state.feed = feed.get();
+        worker = std::thread(runLiveWorker, std::ref(*feed), std::ref(live_front));
+    }
+    // Stops and joins the worker on every way out of this function.
+    struct JoinWorker {
+        LiveFeed* feed;
+        std::thread& worker;
+        ~JoinWorker() {
+            if (feed != nullptr) feed->stop.store(true, std::memory_order_release);
+            if (worker.joinable()) worker.join();
+        }
+    } join_worker{feed.get(), worker};
+#endif
     if (!device.begin()) {
         std::fprintf(stderr, "tiktak: %s\n", device.error().c_str());
         return 1;
@@ -1127,6 +1352,21 @@ int cmdListen(const Options& options) {
     device.stop();
 
     reportListen(metronome, elapsed);
+#if TIKTAK_HAVE_ML
+    if (feed != nullptr) {
+        feed->stop.store(true, std::memory_order_release);
+        if (worker.joinable()) worker.join();
+        std::printf("Beat This! Live: %zu frames, %.2f ms of network a frame on the worker\n",
+                    feed->frames,
+                    feed->frames ? 1000.0 * feed->busy_sec / static_cast<double>(feed->frames)
+                                 : 0.0);
+        if (feed->chunks_dropped || feed->observations_dropped || feed->restarts) {
+            std::printf("  dropped %zu audio chunks and %zu observations; restarted %zu times\n",
+                        feed->chunks_dropped.load(), feed->observations_dropped.load(),
+                        feed->restarts.load());
+        }
+    }
+#endif
     return metronome.stats().clean() ? 0 : 1;
 }
 

@@ -60,6 +60,47 @@ SOFTWARE.
 
 </details>
 
+## Beat This! Live
+- **Creators:** Bánk Juhász, Gerhard Widmer, Jan Schlüter
+- **Copyright:** Copyright (c) 2026 Institute of Computational Perception, JKU Linz, Austria
+- **Licence:** [MIT](https://github.com/CPJKU/beat_this_live/blob/main/LICENSE)
+- **Source:** <https://github.com/CPJKU/beat_this_live>
+
+**Please cite:** Bánk Juhász, Gerhard Widmer and Jan Schlüter. "Beat This! Live: Online Beat and Downbeat Tracking by Predicting the Future." Proceedings of the 27th International Society for Music Information Retrieval Conference (ISMIR), 2026. arXiv:2611.34277.
+
+**Artifacts in this repository, and how each was changed:**
+
+- `beat_this_live.ckpt` — unmodified, as published
+- `beat_this_live_zero.ckpt` — unmodified, as published
+
+<details><summary>MIT licence text</summary>
+
+```
+MIT License
+
+Copyright (c) 2026 Institute of Computational Perception, JKU Linz, Austria
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+</details>
+
 ## BeatNet
 - **Creators:** Mojtaba Heydari, Frank Cwitkowitz, Zhiyao Duan
 - **Copyright:** Mojtaba Heydari and contributors

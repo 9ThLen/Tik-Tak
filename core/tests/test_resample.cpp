@@ -132,3 +132,59 @@ TEST(Resampler, HandlesNothing) {
     const std::vector<float> one(1, 1.0f);
     EXPECT_EQ(r.apply(one.data(), one.size()).size(), r.outputLength(1));
 }
+
+// ------------------------------------------------------------- streaming ----
+
+namespace {
+
+// Uneven blocks, so no output ever lines up with a block edge by luck.
+std::vector<float> streamed(tiktak::dsp::StreamingResampler& r, const std::vector<float>& x) {
+    static constexpr std::size_t kBlocks[] = {1, 7, 480, 1024, 3, 333, 2048, 64};
+    std::vector<float> out;
+    std::vector<float> scratch;
+    std::size_t next = 0;
+    for (std::size_t i = 0; i < x.size(); ++next) {
+        const std::size_t n = std::min(kBlocks[next % 8], x.size() - i);
+        scratch.assign(r.maxOutput(n), 0.0f);
+        const std::size_t made = r.process(x.data() + i, n, scratch.data());
+        EXPECT_LE(made, scratch.size());
+        out.insert(out.end(), scratch.begin(), scratch.begin() + static_cast<std::ptrdiff_t>(made));
+        i += n;
+    }
+    return out;
+}
+
+std::vector<float> busy(double rate, double seconds) {
+    std::vector<float> x = tiktak::test::clickTrack(127.0, seconds, rate);
+    const std::vector<float> tone = sine(x.size(), 3100.0, rate, 0.2f);
+    for (std::size_t i = 0; i < x.size(); ++i) x[i] += tone[i];
+    return x;
+}
+
+}  // namespace
+
+// The live path's resampler is the file path's, a block at a time: the same
+// sum over the same taps in the same order. So not close — equal, wherever the
+// whole-signal version had every input it needed, which is all but the last
+// half millisecond.
+TEST(StreamingResampler, AgreesWithTheWholeSignalBitForBit) {
+    for (const double rate : {48000.0, 44100.0, 22050.0}) {
+        const std::vector<float> x = busy(rate, 2.0);
+        const std::vector<float> whole = Resampler(rate, 22050.0).apply(x.data(), x.size());
+        tiktak::dsp::StreamingResampler r(rate, 22050.0);
+        const std::vector<float> got = streamed(r, x);
+        ASSERT_LE(got.size(), whole.size()) << rate;
+        EXPECT_LT(whole.size() - got.size(), 40u) << rate;
+        for (std::size_t i = 0; i < got.size(); ++i) {
+            ASSERT_EQ(got[i], whole[i]) << rate << " Hz, sample " << i;
+        }
+    }
+}
+
+TEST(StreamingResampler, ResetForgetsWhatCameBefore) {
+    const std::vector<float> x = busy(48000.0, 0.5);
+    tiktak::dsp::StreamingResampler r(48000.0, 22050.0);
+    const std::vector<float> first = streamed(r, x);
+    r.reset();
+    EXPECT_EQ(streamed(r, x), first);
+}

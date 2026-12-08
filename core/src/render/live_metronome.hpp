@@ -78,6 +78,15 @@ struct LiveMetronomeConfig {
     double alone_gate_sec = 0.35;
     double alone_listen_sec = 0.13;
 
+    // The tracker's evidence comes from outside, through observe(), and
+    // capture() no longer feeds it. For a learned front end whose network is
+    // too slow for the audio thread — Beat This! Live, milliseconds a frame —
+    // run by the shell on a worker: capture() still subtracts our own click
+    // and hands the cleaned audio to the heard observer, which is where that
+    // worker takes it from, and the observations come back through observe()
+    // on the audio thread, where the tracker lives.
+    bool external_front_end = false;
+
     bool valid() const;
 };
 
@@ -124,6 +133,13 @@ public:
 
     // Captured audio. `stream_time_sec` is the time of samples[0].
     void capture(double stream_time_sec, const float* samples, std::size_t n);
+
+    // One observation from an external front end (see external_front_end):
+    // the probability of a beat and of a bar line at `time_sec`, in the
+    // capture clock. Call from the thread that calls process().
+    void observe(double time_sec, double beat, double downbeat) {
+        tracker_.observe(time_sec, beat, downbeat);
+    }
 
     // The output callback. Mixes into `out` — it does not clear it.
     void process(double stream_time_sec, float* out, std::size_t frames);

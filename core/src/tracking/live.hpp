@@ -806,6 +806,24 @@ double octaveNearest(double bpm, double held_bpm);
 // keeps the tracker's world the same whatever the device hands it.
 LiveConfig liveConfigFor(double sample_rate);
 
+// The tracker settings Beat This! Live was measured with.
+//
+// The filter's constants were tuned with BeatNet and spectral flux driving it,
+// and Beat This! Live's activation is sharper than either: near zero between
+// beats and near one on them. Tuned for it by coordinate descent on 100 GTZAN
+// excerpts and read on 200 held out (research/eval/PREREGISTERED_live_vs_window.md),
+// two of the five searched settings move: the observation gain from 9 to 18
+// and the prior rate from 0.8 to 1.6, worth +0.032 beat F and +6 points of
+// usable tracks on the held-out set. The onset exponent, prior centre and
+// anchor width stay as shipped.
+//
+// Both sit at the edge of the grid that was searched, so the optimum may lie
+// further out; and the gain has not been put through
+// LiveMetronome.ClicksOnTheBeatsItHearsInTheRoom, the test that capped the
+// onset exponent at 3. Only for a tracker fed by Beat This! Live: the BeatNet
+// and spectral-flux paths keep the values they were measured with.
+void tuneForBeatThisLive(LiveConfig& config);
+
 // The microphone path, whole: audio in, beat predictions out.
 //
 // This is the online counterpart of analysis::OfflineAnalyzer and is composed

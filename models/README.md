@@ -103,6 +103,34 @@ HTML-пастка, розмір і SHA-256 перевіряються **до** �
 pinned`), а не видає їх за перевірені. Файл `.backup`, що міг лишитися після
 такої аварії, зберігає попередні байти для ручного відновлення.
 
+## Beat This! Live як потоковий крок
+
+`beat_this_live` і `beat_this_live_zero` — причинні чекпойнти Beat This! Live
+(CPJKU, ISMIR 2026, MIT разом із вагами). Модель причинна від початку до кінця,
+тож її прохід по цілому файлу дає для кадру `t` ті самі логіти, що й правильний
+потік. Готового потоку upstream не дає: його `emulated_streaming_predict`
+переобчислює все 512-кадрове вікно на кожен кадр (281 мс на 20-мс кадр на
+одному ядрі) і цілого файлу не відтворює.
+
+[`beat_this_live_stream.py`](beat_this_live_stream.py) — це потік: крок бере
+`k` нових кадрів спектрограми й несе між викликами два кадри історії кожної
+причинної згортки та `W` повернутих ключів і значень кожної часової уваги.
+Експорт в ONNX і перевірка проти upstream-коду:
+
+```
+python models/export_beat_this_live.py models/beat_this_live.ckpt models/beat_this_live_step.onnx
+python models/export_beat_this_live.py models/beat_this_live.ckpt models/beat_this_live_step.onnx \
+  --verify-only --upstream <дерево beat_this_live@353065f> --report <поза-репозиторієм>/parity.json
+```
+
+Контракт графа: входи `spect (1, k, 128)`, `position (1,)` int64 і 22 тензори
+стану; виходи `beat`, `downbeat (1, k)` і наступний стан у тому самому порядку.
+Нулі на позиції 0 — початок. Логіти кадру `t` передбачають долю на кадрі
+`t + label_shift` (1 для Live, 3 для Zero). Стан — 15.8 МБ для Live (`W=512`),
+7.9 МБ для Zero (`W=256`).
+
+Протокол: `research/eval/PREREGISTERED_beat_this_live_stream_parity.md`.
+
 ## Як оцінити модель до того, як портувати її
 
 Це найважливіше, що вміє цей етап, і працює воно вже зараз, без ONNX Runtime
