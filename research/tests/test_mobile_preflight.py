@@ -76,5 +76,54 @@ def test_every_execution_provider_is_reported(report):
 
 
 def test_the_input_shape_is_fixed_before_counting(report):
-    assert report["input"] == {"name": "features", "shape": [FRAMES, 272]}
+    assert report["inputs"] == [{"name": "features", "shape": [FRAMES, 272], "given": True}]
     assert report["dynamic_values"] == 0
+    assert report["macs_unshaped_nodes"] == []
+
+
+# A streaming step: a chunk of new frames on a symbolic axis beside a state
+# whose shape is already fixed, as in the Beat This! Live step. The weight
+# product and the attention-like product of two activations are both counted.
+CHUNK, HISTORY, WIDTH, OUT = 4, 6, 8, 3
+
+
+class StepShaped(torch.nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.proj = torch.nn.Linear(WIDTH, OUT, bias=False)
+
+    def forward(self, x, state):  # x (1, frames, WIDTH), state (1, HISTORY, WIDTH)
+        both = torch.cat([state, x], dim=1)
+        scores = x @ both.transpose(1, 2)
+        return self.proj(both), scores, both[:, -HISTORY:]
+
+
+@pytest.fixture(scope="module")
+def step_path(tmp_path_factory):
+    path = tmp_path_factory.mktemp("preflight") / "step_shaped.onnx"
+    torch.onnx.export(StepShaped().eval(),
+                      (torch.zeros(1, CHUNK, WIDTH), torch.zeros(1, HISTORY, WIDTH)),
+                      str(path), input_names=["x", "state"],
+                      dynamic_axes={"x": {1: "frames"}}, opset_version=17, dynamo=False)
+    return path
+
+
+def test_a_step_names_its_symbolic_input_and_keeps_the_fixed_one(step_path):
+    report = mobile_preflight.preflight(step_path, {"x": [1, CHUNK, WIDTH]})
+    assert report["inputs"] == [
+        {"name": "x", "shape": [1, CHUNK, WIDTH], "given": True},
+        {"name": "state", "shape": [1, HISTORY, WIDTH], "given": False},
+    ]
+    rows = CHUNK + HISTORY
+    assert report["macs"] == rows * WIDTH * OUT + CHUNK * rows * WIDTH
+    assert report["macs_unshaped_nodes"] == []
+    assert report["dynamic_values"] == 0
+
+
+def test_a_step_refuses_a_bare_shape_or_an_input_left_symbolic(step_path):
+    with pytest.raises(ValueError, match="name the one to fix"):
+        mobile_preflight.preflight(step_path, [1, CHUNK, WIDTH])
+    with pytest.raises(ValueError, match="still symbolic"):
+        mobile_preflight.preflight(step_path, {"state": [1, HISTORY, WIDTH]})
+    with pytest.raises(ValueError, match="no graph input named"):
+        mobile_preflight.preflight(step_path, {"spect": [1, CHUNK, WIDTH]})
