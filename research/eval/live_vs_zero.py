@@ -5,6 +5,7 @@ live-vs-window study's: each arm hands its frame values, timestamps and release
 blocks to `dump_analysis --live-activation`, so the arms differ only in the
 network that made the values and in when each frame is released.
 
+    python -m eval.live_vs_zero splits   --output eval/live_vs_zero_splits.json
     python -m eval.live_vs_zero cost     --output <json>
     python -m eval.live_vs_zero activate --cache <dir> --live-cache <dir> --split dev
     python -m eval.live_vs_zero tune     --cache <dir> --binary <dump_analysis> --output <json>
@@ -48,11 +49,12 @@ CHUNKS = (1, 2, 4)
 ARMS = tuple(f"{model}_k{chunk}" for model in MODELS for chunk in CHUNKS)
 REFERENCE = "live_k1"
 
-# p95 seconds per step call, onnxruntime, one thread, IoBinding with two state
-# sets swapped (as BeatThisLiveSession does), i5-9300H; `cost` measured them.
+# p95 seconds per step call, onnxruntime 1.28, one thread, IoBinding with two
+# state sets swapped (as BeatThisLiveSession does), i5-9300H, measured by `cost`
+# at bbb2e6b on 2026-12-09 (median of three runs over gtzan blues.00000).
 COST = {
-    ("live", 1): None, ("live", 2): None, ("live", 4): None,
-    ("zero", 1): None, ("zero", 2): None, ("zero", 4): None,
+    ("live", 1): 0.0096, ("live", 2): 0.0096, ("live", 4): 0.0081,
+    ("zero", 1): 0.0050, ("zero", 2): 0.0048, ("zero", 4): 0.0068,
 }
 
 MARGIN = 0.02          # non-inferiority margin in mean F
@@ -174,11 +176,27 @@ def measure_cost(spect: np.ndarray) -> dict:
 
 # ------------------------------------------------------------ activations ----
 
-def activate(cases: list[dict], cache: pathlib.Path, live_cache: pathlib.Path) -> dict:
-    """Zero's whole-file logits beside Live's, which are copied, not recomputed.
+def fresh_split(items: dict[str, dict], earlier: dict) -> dict:
+    """Every GTZAN excerpt no earlier split has touched: the primary set here.
 
-    Live is recomputed too, only to check that the spectrogram here is the one
-    the cached logits came from.
+    The live-vs-window Holdout has already scored Live at chunk 1, so it is
+    reported, but the decision is taken on excerpts no arm has seen.
+    """
+    used = set(earlier["dev"]) | set(earlier["holdout"]) | set(earlier["p1b0"]) \
+        | set(earlier["excluded"])
+    fresh = sorted(set(items) - used)
+    return {"rule": "every GTZAN excerpt outside live_vs_window_splits.json's dev, holdout, "
+                    "p1b0 and excluded lists",
+            "fresh": fresh}
+
+
+def activate(cases: list[dict], cache: pathlib.Path, live_cache: pathlib.Path) -> dict:
+    """Zero's whole-file logits beside Live's.
+
+    Where the live-vs-window cache already holds Live's logits they are copied,
+    so chunk 1 replays exactly what that study replayed, and the recomputed
+    ones only check that the spectrogram here is the one they came from.
+    Elsewhere the recomputed logits are stored.
     """
     import torch
     from beat_this_live_stream import BeatThisLiveStep, stream
@@ -186,29 +204,34 @@ def activate(cases: list[dict], cache: pathlib.Path, live_cache: pathlib.Path) -
     steps = {m: BeatThisLiveStep.from_checkpoint(REPOSITORY / "models" / s["checkpoint"])
              for m, s in MODELS.items()}
     cache.mkdir(parents=True, exist_ok=True)
-    worst = 0.0
+    worst, copied = 0.0, 0
     for index, case in enumerate(cases, 1):
         target = cache / f"{case['name']}.npz"
         if target.is_file():
             continue
-        with np.load(live_cache / f"{case['name']}.npz") as old:
-            live, rate, samples = np.asarray(old["live"]), old["rate"], old["samples"]
-        mono, _, _ = load_audio(pathlib.Path(case["audio"]))
+        mono, rate, samples = load_audio(pathlib.Path(case["audio"]))
         mel = torch.from_numpy(log_mel_spectrogram(mono))
         with torch.inference_mode():
-            check = stream(steps["live"], mel, chunk=500)[0].numpy()
+            live = stream(steps["live"], mel, chunk=500)[0].numpy().astype(np.float32)
             zero = stream(steps["zero"], mel, chunk=500)[0].numpy().astype(np.float32)
-        if check.shape != live.shape or len(zero) != len(live):
-            raise RuntimeError(f"{case['name']}: frame counts disagree with the cache")
-        worst = max(worst, float(np.abs(check - live).max()))
+        earlier = live_cache / f"{case['name']}.npz" if live_cache else None
+        if earlier is not None and earlier.is_file():
+            with np.load(earlier) as old:
+                cached = np.asarray(old["live"])
+                if cached.shape != live.shape or int(old["rate"]) != rate \
+                        or int(old["samples"]) != samples:
+                    raise RuntimeError(f"{case['name']}: the cache describes other audio")
+            worst = max(worst, float(np.abs(cached - live).max()))
+            live, copied = cached, copied + 1
         staged = target.with_name(target.stem + ".tmp.npz")
-        np.savez(staged, live=live, zero=zero, rate=rate, samples=samples)
+        np.savez(staged, live=live, zero=zero, rate=np.array(rate), samples=np.array(samples))
         staged.replace(target)
         if index % 25 == 0 or index == len(cases):
-            print(f"activated {index}/{len(cases)}; live recomputed within {worst:.2e}", flush=True)
+            print(f"activated {index}/{len(cases)}; cached Live matched within {worst:.2e}",
+                  flush=True)
     if worst > 1e-4:
         raise RuntimeError(f"recomputed Live logits differ from the cache by {worst:.2e}")
-    return {"live_recomputed_max_abs_diff": worst}
+    return {"live_copied": copied, "live_recomputed_max_abs_diff": worst}
 
 
 # ------------------------------------------------------------ statistics ----
@@ -265,18 +288,20 @@ def summarise(rows: dict[str, list[dict]], key: str, decide: bool) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=("cost", "activate", "tune", "evaluate"))
+    parser.add_argument("command", choices=("splits", "cost", "activate", "tune", "evaluate"))
     parser.add_argument("--manifest", type=pathlib.Path,
                         default=REPOSITORY / "music" / "ground-truth" / "manifest.csv")
     parser.add_argument("--music", type=pathlib.Path, default=REPOSITORY / "music")
     parser.add_argument("--p1b0", type=pathlib.Path, default=REPOSITORY / "music" / "replay-p1b0")
     parser.add_argument("--splits", type=pathlib.Path,
                         default=RESEARCH / "eval" / "live_vs_window_splits.json")
+    parser.add_argument("--fresh", type=pathlib.Path,
+                        default=RESEARCH / "eval" / "live_vs_zero_splits.json")
     parser.add_argument("--cache", type=pathlib.Path)
     parser.add_argument("--live-cache", type=pathlib.Path,
                         help="the live-vs-window cache, whose Live logits are reused")
     parser.add_argument("--binary", type=pathlib.Path)
-    parser.add_argument("--split", choices=("dev", "holdout", "room"))
+    parser.add_argument("--split", choices=("dev", "fresh", "holdout", "room"))
     parser.add_argument("--frozen-live", type=pathlib.Path)
     parser.add_argument("--frozen-zero", type=pathlib.Path)
     parser.add_argument("--output", type=pathlib.Path)
@@ -285,6 +310,13 @@ def main(argv: list[str] | None = None) -> int:
 
     items = gtzan_items(args.manifest, args.music)
     splits = json.loads(args.splits.read_text(encoding="utf-8"))
+    if args.command == "splits":
+        fresh = fresh_split(items, splits)
+        args.output.write_text(json.dumps(fresh, indent=1) + "\n", encoding="utf-8")
+        print({"fresh": len(fresh["fresh"])})
+        return 0
+    if args.fresh.is_file():
+        splits["fresh"] = json.loads(args.fresh.read_text(encoding="utf-8"))["fresh"]
 
     def cases_of(split: str) -> list[dict]:
         if split == "room":
@@ -307,7 +339,8 @@ def main(argv: list[str] | None = None) -> int:
         if any(value is None for value in COST.values()):
             raise SystemExit("COST is not pinned; run `cost` and register first")
         provenance = experiment_provenance(REPOSITORY, files={"binary": args.binary,
-                                                              "splits": args.splits})
+                                                              "splits": args.splits,
+                                                              "fresh": args.fresh})
         if args.command == "tune":
             result = tune(args.binary, cases_of("dev"), args.cache, "zero_k1", None,
                           runner=replay_arm)
@@ -320,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
             arms["zero_shipped"] = ("zero_k1", dict(SHIPPED))
             result = {"frozen": {arm: {"stream": s, "params": p} for arm, (s, p) in arms.items()},
                       "per_frame_cost_sec": {arm: per_frame_cost(arm) for arm in ARMS}}
-            for split in ("holdout", "room"):
+            for split in ("fresh", "holdout", "room"):
                 cases = cases_of(split)
                 rows = {arm: run_grid(args.binary, cases, args.cache, stream, None, p,
                                       workers=args.workers, runner=replay_arm)
@@ -328,8 +361,8 @@ def main(argv: list[str] | None = None) -> int:
                 for arm_rows in rows.values():
                     for row, (case, _) in zip(arm_rows, [(c, s) for c in cases for s in SEEDS]):
                         row["song"], row["group"] = case.get("song", case["name"]), case["group"]
-                if split == "holdout":
-                    blocks = {"all": summarise(rows, "name", decide=True)}
+                if split != "room":
+                    blocks = {"all": summarise(rows, "name", decide=split == "fresh")}
                 else:
                     blocks = {group: summarise({a: [r for r in rs if r["group"] == group]
                                                 for a, rs in rows.items()}, "song", decide=False)
