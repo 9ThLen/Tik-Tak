@@ -100,6 +100,55 @@ identical, and probabilities agree within 7e-6.
 **What this cannot say:** the phone's cost; a live microphone and the click
 coming back through it; anything past thirty seconds; tempo changes.
 
+## The phone's beat window costs 0.007 F on clean GTZAN and nothing in the room
+
+`beat_window/evaluate_summary.json` holds the measurement registered in
+`eval/PREREGISTERED_beat_window.md`.
+
+**Why it was run.** An observation-fed `LiveTracker` still floors its beat
+window at 1.5 hops of the spectral-flux ODF it never runs.
+
+* Through `dump_analysis`, a 22,050 Hz GTZAN file therefore ran at **0.0871**
+  of a period. That covers every GTZAN figure for Beat This! Live above.
+* The 48 kHz P1-B0 takes ran at **0.05**.
+* The C API, and so the phone, runs at **0.05** at any rate.
+
+**Setup.**
+
+* **Build:** clean tree at `9b12bf9`.
+* **Stream and tracker:** live_k4 with the frozen Live parameters, seeds
+  {1, 2, 3}.
+* **Arms:** the only difference is the window, `--live-beat-window 0.0871`
+  against `--live-capture-config 1`.
+
+**Both validity checks passed.**
+
+* Every row ran at its arm's registered window, as `dump_analysis` reports
+  it.
+* The GTZAN arm reproduced the registered live_k4 rows bit for bit: 2,037 on
+  Fresh and 600 on Holdout. The phone arm did the same for all 357 room rows.
+
+| set | F at 0.0871 | F at 0.05 | 0.05 − 0.0871 | usable, 0.05 − 0.0871 |
+|---|---:|---:|---|---|
+| **Fresh** (679, primary) | 0.764 | 0.756 | −0.007 [−0.011, −0.004] | −0.7 pt [−1.8, +0.4] |
+| Holdout (200) | 0.785 | 0.776 | −0.008 [−0.016, −0.001] | −0.5 pt [−2.3, +1.3] |
+| Room (20 songs) | 0.723 | 0.724 | +0.002 [−0.009, +0.010] | +2.5 pt [−0.4, +6.3] |
+| Loopback (20 songs) | 0.818 | 0.811 | −0.007 [−0.023, +0.012] | −0.8 pt [−6.7, +5.0] |
+
+**Rule outcome: pin the GTZAN window.**
+
+* The phone's window is not non-inferior at the 0.01 margin (p = 0.075 against
+  α = 0.025). It loses, though by less than the margin.
+* The usable guard was met, at −0.7 points.
+* Holdout replicates the loss.
+* The room is level, with an interval that includes zero. It does not
+  contradict Fresh, so the registration does not escalate it.
+
+The change itself is left to the owner.
+
+**What this cannot say:** the phone itself; any window other than these two;
+whether 0.05 would want different tracker parameters.
+
 ## Subtracting the click, in the digital loop: most of the way back to no click, and it stops
 
 `closed_loop/dry_run_seven_arms.json` and `closed_loop/dry_run_made_up_room.json`
