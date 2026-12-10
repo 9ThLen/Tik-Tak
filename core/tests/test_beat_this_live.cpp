@@ -187,16 +187,39 @@ TEST(BeatThisLiveFrontEnd, ReportsHowLongAFrameWaitsForItsFeatures) {
     EXPECT_LT(device_rate.featureLatencySec(), 512.0 / 22050.0 + 0.0005);
 }
 
-// The two settings the registered comparison moved, and only those two.
-TEST(TuneForBeatThisLive, MovesTheGainAndThePriorRateAndNothingElse) {
+// The two settings the registered comparison moved, the window those runs
+// had, and nothing else.
+TEST(TuneForBeatThisLive, MovesTheGainThePriorRateAndTheWindowAndNothingElse) {
     tiktak::tracking::LiveConfig shipped;
     tiktak::tracking::LiveConfig tuned;
     tiktak::tracking::tuneForBeatThisLive(tuned);
     EXPECT_DOUBLE_EQ(tuned.filter.observation_gain, 18.0);
     EXPECT_DOUBLE_EQ(tuned.filter.prior_rate, 1.6);
+    EXPECT_EQ(tuned.filter.beat_window, 1.5 * (512.0 / 22050.0) / (60.0 / 150.0));
     EXPECT_DOUBLE_EQ(tuned.filter.onset_exponent, shipped.filter.onset_exponent);
     EXPECT_DOUBLE_EQ(tuned.filter.prior_centre_bpm, shipped.filter.prior_centre_bpm);
     EXPECT_DOUBLE_EQ(tuned.anchor_width_octaves, shipped.anchor_width_octaves);
+}
+
+// The window is the GTZAN one whatever the capture rate: the floor used to
+// give 0.0871 at 22,050 Hz through the analysis ODF and 0.05 at 48 kHz, and the
+// pinned value has to equal the first to the last bit so that nothing measured
+// at 22,050 Hz moves.
+TEST(TuneForBeatThisLive, RunsTheGtzanWindowAtEveryCaptureRate) {
+    using tiktak::tracking::LiveConfig;
+    using tiktak::tracking::LiveTracker;
+    LiveConfig analysis;
+    analysis.odf.sampleRate = 22050.0;
+    analysis.odf.hopSize = 512;
+    const double gtzan = LiveTracker(analysis).beatWindow();
+    tiktak::tracking::tuneForBeatThisLive(analysis);
+    EXPECT_EQ(LiveTracker(analysis).beatWindow(), gtzan);
+
+    for (const double rate : {16000.0, 22050.0, 44100.0, 48000.0, 96000.0}) {
+        LiveConfig capture = tiktak::tracking::liveConfigFor(rate);
+        tiktak::tracking::tuneForBeatThisLive(capture);
+        EXPECT_EQ(LiveTracker(capture).beatWindow(), gtzan) << rate;
+    }
 }
 
 // The C API is the same path, not a second one: a shell going through

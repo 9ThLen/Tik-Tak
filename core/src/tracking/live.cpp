@@ -44,6 +44,13 @@ LiveConfig liveConfigFor(double sample_rate) {
 void tuneForBeatThisLive(LiveConfig& config) {
     config.filter.observation_gain = 18.0;
     config.filter.prior_rate = 1.6;
+    // The window the tracker was tuned and evaluated at. It is the floor
+    // resolveFilter derived from a 512-sample hop at 22,050 Hz and a 150 BPM
+    // centre, 1.5 * (512 / 22050) / (60 / 150), written out so that it is
+    // that double exactly and the GTZAN replays stay bit for bit what they were.
+    // Left to the floor, a 48 kHz capture got 0.05 instead, which costs
+    // 0.007 F on clean GTZAN (research/eval/PREREGISTERED_beat_window.md).
+    config.filter.beat_window = 0.08707482993197278;
 }
 
 ParticleFilterConfig LiveTracker::resolveFilter(const LiveConfig& config) {

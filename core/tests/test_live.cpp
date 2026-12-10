@@ -808,8 +808,9 @@ TEST(LiveTracker, TheAnchorIsOnAndTheEstimatorIsShortSighted) {
 TEST(LiveTracker, ReportsTheBeatWindowItRunsWithAfterTheHopFloor) {
     // The floor is a frame and a half of the live ODF's hop, and it applies
     // even to a tracker that will only ever be fed through observe(). That is
-    // how every GTZAN replay of Beat This! Live ran at 0.087 while the C API,
-    // which scales the hop to ~10.7 ms at any rate, runs at 0.05.
+    // how every GTZAN replay of Beat This! Live ran at 0.087 while
+    // liveConfigFor, which scales the hop to ~10.7 ms at any rate, leaves 0.05.
+    // tuneForBeatThisLive now pins the first for that front end.
     LiveConfig analysis;
     analysis.odf.sampleRate = 22050.0;
     analysis.odf.hopSize = 512;

@@ -1118,7 +1118,8 @@ TT_API double tt_beat_this_live_latency_sec(const tt_beat_this_live* front);
 /*
  * The tracker for those observations: tt_live_create, with the two tracker
  * parameters tuned for Beat This! Live on the bench (observation gain 18,
- * tempo prior rate 1.6; +0.032 beat F on held-out GTZAN). Everything in `cfg`
+ * tempo prior rate 1.6; +0.032 beat F on held-out GTZAN) and the beat window
+ * those runs had (0.0871 of a period, at any capture rate). Everything in `cfg`
  * applies as it does to tt_live_create.
  *
  * Fed through tt_live_observe only. tt_live_process does nothing on it: a

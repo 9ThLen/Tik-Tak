@@ -144,7 +144,14 @@ window at 1.5 hops of the spectral-flux ODF it never runs.
 * The room is level, with an interval that includes zero. It does not
   contradict Fresh, so the registration does not escalate it.
 
-The change itself is left to the owner.
+**Decision (owner, 2026-12-10): pinned.** `tuneForBeatThisLive` now sets the
+window to 0.0871 at every capture rate.
+
+* It takes the exact double the 22,050 Hz floor produced, so every GTZAN
+  number above stands bit for bit.
+* The C API, `tiktak listen --beat-this-live` and 48 kHz files through
+  `dump_analysis --beat-this-live` move from 0.05 to 0.0871.
+* The BeatNet and spectral-flux paths are untouched.
 
 **What this cannot say:** the phone itself; any window other than these two;
 whether 0.05 would want different tracker parameters.

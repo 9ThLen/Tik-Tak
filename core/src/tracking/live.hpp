@@ -817,6 +817,11 @@ LiveConfig liveConfigFor(double sample_rate);
 // usable tracks on the held-out set. The onset exponent, prior centre and
 // anchor width stay as shipped.
 //
+// The beat window is pinned at 0.0871 of a period, the value every one of
+// those GTZAN runs had: there it came from resolveFilter's floor on a 22 kHz
+// hop, which a 48 kHz capture does not reach, and 0.05 lost 0.007 F on 679
+// fresh excerpts (PREREGISTERED_beat_window.md; owner's decision 2026-12-10).
+//
 // Both sit at the edge of the grid that was searched, so the optimum may lie
 // further out; and the gain has not been put through
 // LiveMetronome.ClicksOnTheBeatsItHearsInTheRoom, the test that capped the
