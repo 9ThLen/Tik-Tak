@@ -991,6 +991,152 @@ typedef struct tt_live_stats {
 
 TT_API void tt_live_stats_get(const tt_live* live, tt_live_stats* out);
 
+/* ------------------------------------------------------- Beat This! Live -- */
+
+/*
+ * The live path on Beat This! Live (CPJKU, ISMIR 2026, MIT), a causal network
+ * whose network the shell runs and whose everything else the core does: the
+ * resampling to 22,050 Hz, the log-mel input, the grouping of frames into
+ * calls, the clock, and the tracker. The shell supplies one function: run the
+ * network on a few new frames. That is the only part that differs between ONNX
+ * Runtime on a desktop and Core ML on a phone, and so the only part that can.
+ *
+ * Why it is worth it, on the bench: through the same tracker, on 679 GTZAN
+ * excerpts the checkpoints never saw, it scores beat F 0.76 at four frames a
+ * call, and on phone recordings of 20 excerpts played in a room it led BeatNet
+ * by about 0.35 (research/results/README.md). Not measured: its cost on a
+ * phone, and a live microphone.
+ *
+ * Two objects, because they belong on two threads:
+ *
+ *   tt_beat_this_live   audio in, observations out. It runs the network:
+ *                       milliseconds a call, so on a worker thread, never in
+ *                       the audio callback.
+ *   tt_live             the tracker, created by tt_live_create_for_beat_this_live.
+ *                       It takes those observations through tt_live_observe
+ *                       on the audio thread and hands out beats as always.
+ *
+ * The shell carries audio from the callback to the worker, and observations
+ * back, through queues of its own; the audio callback's side of each must be
+ * lock-free. Then, on the audio thread, before asking for a beat:
+ *
+ *   while (pop(&observations, &o)) tt_live_observe(live, o.time, o.beat, o.downbeat);
+ *   tt_live_take_beat(live, now, lookahead, &beat_sec);
+ *
+ * and on the worker, for every captured buffer:
+ *
+ *   tt_beat_this_live_process(front, buffer_time, samples, n, push_observation, &observations);
+ *
+ * Both sides use the capture clock, the one buffer_time comes from.
+ */
+
+#define TT_BEAT_THIS_LIVE_MELS 128
+#define TT_BEAT_THIS_LIVE_FRAME_RATE 50.0
+#define TT_BEAT_THIS_LIVE_MAX_CHUNK 512
+
+typedef struct tt_beat_this_live tt_beat_this_live;
+
+/*
+ * Runs the network on `frames` new spectrogram frames: `frames` rows of `mels`
+ * values, row-major. `position` is the index of the first of them since the
+ * stream began. Write `frames` beat and downbeat *logits* and return 1, or
+ * return 0 on any failure.
+ *
+ * The network's state (its convolution history and attention caches) is the
+ * function's to keep between calls, and it must start from zero state whenever
+ * `position` is 0: that is how the core says a new stream has begun, after a
+ * reset or a failure. models/export_beat_this_live.py exports a graph of
+ * exactly this form, its state passed in and out beside the frames.
+ */
+typedef int (*tt_beat_this_live_step_fn)(void* context, const float* spectrogram,
+                                         size_t frames, size_t mels, int64_t position,
+                                         float* beat_logits, float* downbeat_logits);
+
+/* Where each observation goes: the time it is about, in the capture clock, and
+   the probabilities of a beat and of a bar line there. */
+typedef void (*tt_live_observation_fn)(void* context, double time_sec, double beat,
+                                       double downbeat);
+
+typedef struct tt_beat_this_live_config {
+    /* The capture rate, > 0, a whole number of hertz whose ratio to 22,050
+       reduces to small integers. Every usual rate does, 8 kHz to 192 kHz. */
+    double sample_rate;
+    /* Frames per network call, 1 .. TT_BEAT_THIS_LIVE_MAX_CHUNK. 0 -> 4.
+       A call costs nearly the same at one frame as at four, so four cut the
+       cost per frame almost fourfold for up to 60 ms of extra delay; four is
+       what was chosen on the bench (research/eval/PREREGISTERED_live_vs_zero.md). */
+    int chunk_frames;
+    /* Frames the logits run ahead of their input. 0 -> 1, which is
+       beat_this_live; beat_this_live_zero is 3. */
+    int label_shift;
+} tt_beat_this_live_config;
+
+TT_API void tt_beat_this_live_config_defaults(tt_beat_this_live_config* cfg,
+                                              double sample_rate);
+
+/*
+ * TT_ERR_INVALID_ARG for a NULL `step`, a config out of range or a capture
+ * rate the resampler cannot reduce. `context` is passed to every `step` call.
+ */
+TT_API tt_beat_this_live* tt_beat_this_live_create(const tt_beat_this_live_config* cfg,
+                                                   tt_beat_this_live_step_fn step,
+                                                   void* context, tt_status* status);
+
+TT_API void tt_beat_this_live_destroy(tt_beat_this_live* front);
+
+/*
+ * Feeds captured mono audio; `stream_time_sec` is the time of samples[0].
+ * Every frame this completes goes through the network, `chunk_frames` at a
+ * time, and each comes out through `sink` with its time. A frame waits for its
+ * features half the mel window plus the resampler's look-ahead
+ * (tt_beat_this_live_latency_sec), and for the rest of its chunk.
+ *
+ * The clock is taken from the first call after create or reset and advanced
+ * by sample count after that, so a shell whose device dropped a buffer should
+ * call tt_beat_this_live_reset.
+ *
+ * Returns 1, or 0 when `step` failed: the front end has then reset itself, and
+ * the next call starts a new stream at position 0.
+ *
+ * Runs the network inside the call, so it is not real-time safe; it allocates
+ * nothing.
+ */
+TT_API int tt_beat_this_live_process(tt_beat_this_live* front, double stream_time_sec,
+                                     const float* samples, size_t frames,
+                                     tt_live_observation_fn sink, void* sink_context);
+
+/* Forgets the stream: a new clock, and the network from zero state. */
+TT_API void tt_beat_this_live_reset(tt_beat_this_live* front);
+
+/* Frames that have been through the network since the stream began. */
+TT_API int64_t tt_beat_this_live_position(const tt_beat_this_live* front);
+
+/* How long after its own time a frame can be computed at the earliest; the
+   network and the rest of the chunk come on top. */
+TT_API double tt_beat_this_live_latency_sec(const tt_beat_this_live* front);
+
+/*
+ * The tracker for those observations: tt_live_create, with the two tracker
+ * parameters tuned for Beat This! Live on the bench (observation gain 18,
+ * tempo prior rate 1.6; +0.032 beat F on held-out GTZAN). Everything in `cfg`
+ * applies as it does to tt_live_create.
+ *
+ * Fed through tt_live_observe only. tt_live_process does nothing on it: a
+ * tracker that also heard its own spectral flux would receive two clocks on two
+ * scales.
+ */
+TT_API tt_live* tt_live_create_for_beat_this_live(const tt_live_config* cfg,
+                                                  tt_status* status);
+
+/*
+ * One observation, as tt_beat_this_live_process hands it over. Real-time safe.
+ * Observations must arrive in time order. The click gate applies to them as it
+ * does to captured audio, and the bar line is read only when
+ * tt_live_config.bar_tracking is on. Does nothing on a tracker not created for
+ * observations.
+ */
+TT_API void tt_live_observe(tt_live* live, double time_sec, double beat, double downbeat);
+
 #ifdef __cplusplus
 }  /* extern "C" */
 #endif
