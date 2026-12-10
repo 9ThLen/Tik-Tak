@@ -804,3 +804,21 @@ TEST(LiveTracker, TheAnchorIsOnAndTheEstimatorIsShortSighted) {
     EXPECT_DOUBLE_EQ(config.anchor_octave_margin, 0.0);
     EXPECT_TRUE(config.valid());
 }
+
+TEST(LiveTracker, ReportsTheBeatWindowItRunsWithAfterTheHopFloor) {
+    // The floor is a frame and a half of the live ODF's hop, and it applies
+    // even to a tracker that will only ever be fed through observe(). That is
+    // how every GTZAN replay of Beat This! Live ran at 0.087 while the C API,
+    // which scales the hop to ~10.7 ms at any rate, runs at 0.05.
+    LiveConfig analysis;
+    analysis.odf.sampleRate = 22050.0;
+    analysis.odf.hopSize = 512;
+    analysis.filter.prior_centre_bpm = 150.0;
+    EXPECT_DOUBLE_EQ(LiveTracker(analysis).beatWindow(), 1.5 * (512.0 / 22050.0) / 0.4);
+
+    for (const double rate : {22050.0, 44100.0, 48000.0}) {
+        LiveConfig capture = tiktak::tracking::liveConfigFor(rate);
+        capture.filter.prior_centre_bpm = 150.0;
+        EXPECT_DOUBLE_EQ(LiveTracker(capture).beatWindow(), 0.05) << rate;
+    }
+}

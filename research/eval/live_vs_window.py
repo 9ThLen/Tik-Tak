@@ -375,7 +375,10 @@ def replay_with(binary: pathlib.Path, case: dict, params: dict, seed: int, input
     keep = ("f_measure", "cmlt", "amlt", "p70", "r70", "usable", "usable_any_octave",
             "first_beat_at", "worst_wrong_octave_sec", "correct_share_of_eligible")
     row = {k: scored.get(k) for k in keep}
-    row.update(name=case["name"], seed=seed, ok=bool(scored.get("ok", True)))
+    row.update(name=case["name"], seed=seed, ok=bool(scored.get("ok", True)),
+               # What the tracker ran with, which a flag does not always set:
+               # resolveFilter floors it (None from binaries before 2026-12-10).
+               live_beat_window=payload.get("live_beat_window"))
     return row
 
 

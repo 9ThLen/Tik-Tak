@@ -986,6 +986,11 @@ public:
     // clamp and looks merely slow.
     double anchoredTempo() const { return filter_.anchoredTempo(); }
 
+    // The beat window the filter actually runs with, after resolveFilter's
+    // floor: the configured value is not it whenever the floor binds, and the
+    // floor follows the ODF hop even for a tracker fed through observe().
+    double beatWindow() const { return filter_.config().beat_window; }
+
     // Hands out the next beat to play, once, when it comes within
     // `lookahead_sec` of now. True when `beat_sec` was written.
     //
