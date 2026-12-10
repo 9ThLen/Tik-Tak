@@ -830,7 +830,7 @@ void printUsage() {
         "  --beat-this-live PATH  Beat This! Live step graph (.onnx) as the front\n"
         "                     end, on a worker thread; needs a build with\n"
         "                     TIKTAK_BUILD_ML=ON\n"
-        "  --beat-this-live-chunk N  frames per network call (1)\n"
+        "  --beat-this-live-chunk N  frames per network call (4)\n"
         "\n"
         "`listen` follows the room: the tracker predicts each beat and the click\n"
         "goes out early by the round trip, so it is heard on the beat. Pass the\n"

@@ -31,6 +31,75 @@ the 2,760 annotated recordings here as evaluation ground, leaving Harmonix,
 RWC and SMC. That is a cost of the ensemble, not merely of testing it, and it is
 the strongest argument for recording new material.
 
+## Beat This! Live at four frames a call: Zero ties on clean audio and loses the room
+
+`live_vs_zero/` holds the registered comparison of
+`eval/PREREGISTERED_live_vs_zero.md`. It runs Beat This! Live and Live Zero at
+one, two and four frames per network call, each through the same `LiveTracker`
+replay.
+
+* **Build:** clean tree at `1355328`. The per-run rows (10 MB) are not
+  committed; `evaluate_summary.json` keeps every summary and interval.
+* **Data:** GTZAN is the test set of both checkpoints.
+* **Cost** (`cost.json`: onnxruntime, one i5-9300H core, p95 per call). A call
+  costs nearly the same at one frame as at four, so the cost per frame falls
+  with the chunk: 9.6, 4.8 and 2.0 ms for Live, 5.0, 2.4 and 1.7 ms for Zero.
+* **Phone accelerators** (`preflight_*.json`). Neither NNAPI nor CoreML takes
+  the step graph (65–83 partitions), so a phone runs it on the CPU. Live costs
+  12.3 M MACs a frame, Zero 10.3 M.
+
+**Primary:** 679 GTZAN excerpts that no earlier split had used. Mean F, with the
+difference from `live_k1` and its 95% interval:
+
+| arm | ms a frame | F | − live_k1 | usable |
+|---|---:|---:|---|---:|
+| live_k1 | 9.6 | 0.772 | — | 58.5% |
+| live_k2 | 4.8 | 0.767 | −0.005 [−0.006, −0.003] | 57.7% |
+| live_k4 | 2.0 | 0.764 | −0.008 [−0.010, −0.006] | 58.3% |
+| zero_k1 | 5.0 | 0.776 | +0.004 [−0.003, +0.012] | 59.9% |
+| zero_k2 | 2.4 | 0.773 | +0.002 [−0.006, +0.009] | 59.5% |
+| zero_k4 | 1.7 | 0.767 | −0.004 [−0.012, +0.003] | 59.2% |
+
+All five arms are non-inferior at the registered margin of 0.02. The rule picks
+the cheapest, `zero_k4`. The 200 Holdout excerpts agree. Tuning the tracker for
+Zero (`tune_zero.json`: gain 18, prior rate 1.6, prior centre 120) was worth
++0.030.
+
+**The room raised the flag the registration provides for.** These are the
+P1-B0 takes of 20 songs, seen before, so this is exploratory:
+
+| | room | loopback |
+|---|---|---|
+| zero_k1 − live_k1 | −0.111 [−0.181, −0.040] | −0.030 [−0.069, +0.004] |
+| zero_k4 − live_k1 | −0.120 [−0.191, −0.046] | −0.041 [−0.082, −0.005] |
+| live_k4 − live_k1 | −0.001 [−0.002, +0.002] | +0.004 [−0.003, +0.013] |
+
+* **It is not a tuning artefact.** With the shipped tracker parameters for
+  both models, Zero is still −0.108 in the room.
+* **The room widens the gap.** Zero minus Live in the room, less the same in
+  the loopback, is −0.081 [−0.155, −0.005].
+* **It is not reconciled with the exploratory bench.** That bench of
+  2026-12-06 saw only −2.8 points for Zero in the room, scored by click F1
+  with an untuned tracker.
+
+**Decision (owner, 2026-12-10): Live at four frames a call, not the
+registered pick.**
+
+* Four frames cost Live 0.008 of F on clean audio and nothing in the room.
+* Zero at four frames saves only 0.3 ms a frame more.
+* The core's `BeatThisLiveConfig`, `dump_analysis --beat-this-live` and
+  `tiktak listen --beat-this-live` now default to four frames.
+* Zero stays a contender for the fresh room session, which is where it can be
+  settled.
+
+**The core path reproduces the replay.** End to end through the core at four
+frames, on the 200 Holdout excerpts, mean F is 0.786 against the replay's 0.784
+(+0.001 [−0.003, +0.005]), with no failed run in 600. Release blocks are
+identical, and probabilities agree within 7e-6.
+
+**What this cannot say:** the phone's cost; a live microphone and the click
+coming back through it; anything past thirty seconds; tempo changes.
+
 ## Subtracting the click, in the digital loop: most of the way back to no click, and it stops
 
 `closed_loop/dry_run_seven_arms.json` and `closed_loop/dry_run_made_up_room.json`

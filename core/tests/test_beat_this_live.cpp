@@ -118,6 +118,22 @@ TEST(BeatThisLiveFrontEnd, ChunkingChangesWhenNotWhat) {
     for (std::size_t size : four_network.sizes) EXPECT_EQ(size, 4u);
 }
 
+// Four frames a call is the chosen default (PREREGISTERED_live_vs_zero.md): a
+// shell that sets nothing must get it, with positions stepping by four.
+TEST(BeatThisLiveFrontEnd, DefaultsToFourFramesACall) {
+    const std::vector<float> audio = tiktak::test::clickTrack(120.0, 2.0, 48000.0);
+    FakeNetwork network;
+    BeatThisLiveConfig defaults;
+    EXPECT_EQ(defaults.chunk_frames, 4u);
+    BeatThisLiveFrontEnd front(defaults, &FakeNetwork::step, &network);
+    run(front, audio, 48000.0, 0.0);
+    ASSERT_GT(network.sizes.size(), 20u);
+    for (std::size_t i = 0; i < network.sizes.size(); ++i) {
+        EXPECT_EQ(network.sizes[i], 4u);
+        EXPECT_EQ(network.positions[i], static_cast<std::int64_t>(4 * i));
+    }
+}
+
 // The network's state is the runner's, and position is how it knows where in
 // the stream a step falls: contiguous from zero, and zero again after a reset,
 // which is the runner's cue to start from zero state.

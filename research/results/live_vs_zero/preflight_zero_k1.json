@@ -1,0 +1,357 @@
+{
+ "schema": "tiktak.mobile_preflight/v2",
+ "provenance": {
+  "schema": "tiktak.provenance/v1",
+  "utc": "2026-12-09T13:39:53Z",
+  "commit": "36d7c0cde7cac8d641d814e5b82badc6537dda38",
+  "tree_clean": true,
+  "python": "3.11.15",
+  "platform": "Windows",
+  "model": {
+   "name": "beat_this_live_zero_step.onnx",
+   "bytes": 9214169,
+   "sha256": "21bc2475a49a884a620f6254bc0033a533efd58ef2f4f15d64bc3bb8dbf67d9c"
+  },
+  "onnx": "1.22.0",
+  "onnxruntime": "1.28.0"
+ },
+ "inputs": [
+  {
+   "name": "spect",
+   "shape": [
+    1,
+    1,
+    128
+   ],
+   "given": true
+  },
+  {
+   "name": "position",
+   "shape": [
+    1
+   ],
+   "given": false
+  },
+  {
+   "name": "in_stem_conv",
+   "shape": [
+    1,
+    1,
+    128,
+    2
+   ],
+   "given": false
+  },
+  {
+   "name": "in_block0_k",
+   "shape": [
+    32,
+    1,
+    256,
+    32
+   ],
+   "given": false
+  },
+  {
+   "name": "in_block0_v",
+   "shape": [
+    32,
+    1,
+    256,
+    32
+   ],
+   "given": false
+  },
+  {
+   "name": "in_block0_conv",
+   "shape": [
+    1,
+    32,
+    32,
+    2
+   ],
+   "given": false
+  },
+  {
+   "name": "in_block1_k",
+   "shape": [
+    16,
+    2,
+    256,
+    32
+   ],
+   "given": false
+  },
+  {
+   "name": "in_block1_v",
+   "shape": [
+    16,
+    2,
+    256,
+    32
+   ],
+   "given": false
+  },
+  {
+   "name": "in_block1_conv",
+   "shape": [
+    1,
+    64,
+    16,
+    2
+   ],
+   "given": false
+  },
+  {
+   "name": "in_block2_k",
+   "shape": [
+    8,
+    4,
+    256,
+    32
+   ],
+   "given": false
+  },
+  {
+   "name": "in_block2_v",
+   "shape": [
+    8,
+    4,
+    256,
+    32
+   ],
+   "given": false
+  },
+  {
+   "name": "in_block2_conv",
+   "shape": [
+    1,
+    128,
+    8,
+    2
+   ],
+   "given": false
+  },
+  {
+   "name": "in_layer0_k",
+   "shape": [
+    1,
+    4,
+    256,
+    32
+   ],
+   "given": false
+  },
+  {
+   "name": "in_layer0_v",
+   "shape": [
+    1,
+    4,
+    256,
+    32
+   ],
+   "given": false
+  },
+  {
+   "name": "in_layer1_k",
+   "shape": [
+    1,
+    4,
+    256,
+    32
+   ],
+   "given": false
+  },
+  {
+   "name": "in_layer1_v",
+   "shape": [
+    1,
+    4,
+    256,
+    32
+   ],
+   "given": false
+  },
+  {
+   "name": "in_layer2_k",
+   "shape": [
+    1,
+    4,
+    256,
+    32
+   ],
+   "given": false
+  },
+  {
+   "name": "in_layer2_v",
+   "shape": [
+    1,
+    4,
+    256,
+    32
+   ],
+   "given": false
+  },
+  {
+   "name": "in_layer3_k",
+   "shape": [
+    1,
+    4,
+    256,
+    32
+   ],
+   "given": false
+  },
+  {
+   "name": "in_layer3_v",
+   "shape": [
+    1,
+    4,
+    256,
+    32
+   ],
+   "given": false
+  },
+  {
+   "name": "in_layer4_k",
+   "shape": [
+    1,
+    4,
+    256,
+    32
+   ],
+   "given": false
+  },
+  {
+   "name": "in_layer4_v",
+   "shape": [
+    1,
+    4,
+    256,
+    32
+   ],
+   "given": false
+  },
+  {
+   "name": "in_layer5_k",
+   "shape": [
+    1,
+    4,
+    256,
+    32
+   ],
+   "given": false
+  },
+  {
+   "name": "in_layer5_v",
+   "shape": [
+    1,
+    4,
+    256,
+    32
+   ],
+   "given": false
+  }
+ ],
+ "dynamic_values": 0,
+ "opset": {
+  "ai.onnx": 18
+ },
+ "parameters": 2103607,
+ "parameter_bytes": {
+  "float32": 8413320,
+  "int64": 2216
+ },
+ "ops": {
+  "Add": 114,
+  "And": 1,
+  "BatchNormalization": 1,
+  "Cast": 1,
+  "Clip": 25,
+  "Concat": 79,
+  "Conv": 4,
+  "Cos": 1,
+  "Div": 41,
+  "Erf": 16,
+  "Expand": 28,
+  "Gather": 53,
+  "GreaterOrEqual": 2,
+  "LessOrEqual": 1,
+  "MatMul": 86,
+  "Mul": 155,
+  "Neg": 24,
+  "Not": 1,
+  "Range": 1,
+  "ReduceL2": 25,
+  "Reshape": 76,
+  "Shape": 3,
+  "Sigmoid": 12,
+  "Sin": 1,
+  "Slice": 58,
+  "Softmax": 12,
+  "Squeeze": 37,
+  "Sub": 1,
+  "Transpose": 59,
+  "Unsqueeze": 69,
+  "Where": 1
+ },
+ "macs": 10310400,
+ "macs_by_op": {
+  "Conv": 1388544,
+  "MatMul": 8921856
+ },
+ "macs_uncounted_ops": [
+  "GreaterOrEqual",
+  "Mul"
+ ],
+ "macs_unshaped_nodes": [],
+ "execution_providers": {
+  "nnapi": {
+   "nodes": 1041,
+   "supported_nodes": 969,
+   "partitions": 67,
+   "unsupported_ops": [
+    "ai.onnx:And",
+    "ai.onnx:Cos",
+    "ai.onnx:Erf",
+    "ai.onnx:Expand",
+    "ai.onnx:GreaterOrEqual",
+    "ai.onnx:ReduceL2",
+    "ai.onnx:Where"
+   ],
+   "suitability": "NO"
+  },
+  "coreml_neuralnetwork": {
+   "nodes": 1041,
+   "supported_nodes": 868,
+   "partitions": 83,
+   "unsupported_ops": [
+    "ai.onnx:And",
+    "ai.onnx:Cos",
+    "ai.onnx:Erf",
+    "ai.onnx:Expand",
+    "ai.onnx:GreaterOrEqual",
+    "ai.onnx:Neg",
+    "ai.onnx:ReduceL2",
+    "ai.onnx:Sin",
+    "ai.onnx:Unsqueeze",
+    "ai.onnx:Where"
+   ],
+   "suitability": "NO"
+  },
+  "coreml_mlprogram": {
+   "nodes": 1041,
+   "supported_nodes": 910,
+   "partitions": 65,
+   "unsupported_ops": [
+    "ai.onnx:BatchNormalization",
+    "ai.onnx:Expand",
+    "ai.onnx:Gather",
+    "ai.onnx:GreaterOrEqual",
+    "ai.onnx:Neg",
+    "ai.onnx:ReduceL2"
+   ],
+   "suitability": "NO"
+  }
+ }
+}
