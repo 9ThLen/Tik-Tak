@@ -44,10 +44,14 @@ using StepRunner = bool (*)(void* context, const float* spectrogram, std::size_t
 struct BeatThisLiveConfig {
     // The rate the captured audio arrives at.
     double capture_rate = 48000.0;
-    // Frames per runner call. One is the lowest latency; more amortise the
-    // runner's per-call overhead (6.1 ms per call at one frame, 7.3 ms at four,
-    // onnxruntime on one laptop core) at up to chunk_frames - 1 frames of delay.
-    std::size_t chunk_frames = 1;
+    // Frames per runner call. A call costs nearly the same at one frame as at
+    // four (onnxruntime on one laptop core, p95: 9.6 ms at one, 8.1 ms at
+    // four), so four cut the cost per frame almost fourfold, at up to three
+    // frames (60 ms) of extra delay. In research/eval/PREREGISTERED_live_vs_zero.md
+    // four frames lost 0.008 of mean F against one on 679 held-out GTZAN
+    // excerpts, and nothing on the room takes; the owner chose it on that
+    // evidence (2026-12-10) for the phone measurement to start from.
+    std::size_t chunk_frames = 4;
     // Frames the logits run ahead of their input: the checkpoint was trained
     // with its labels shifted this far, so logit t is about frame t + shift.
     // 1 for beat_this_live, 3 for beat_this_live_zero.

@@ -730,13 +730,15 @@ int main(int argc, char** argv) {
     // the same code an app would run, not a research approximation of it.
     std::string beat_this_path;
     // Beat This! Live as the tracker's front end, end to end through the core:
-    // streaming resampler and log-mel, the ONNX step, the tracker. Frames are
-    // released `beat_this_live_delay` after their own time (default: half the
-    // mel window, plus the measured 6.1 ms a step, plus 20 ms when the audio
-    // has to be resampled) — the schedule research/eval/live_vs_window.py
-    // registered, so the two can be compared on the same blocks.
+    // streaming resampler and log-mel, the ONNX step, the tracker. A chunk's
+    // frames are released together, `beat_this_live_delay` after the time of
+    // its last frame (default: half the mel window, plus the registered p95
+    // cost of one call — 9.6 ms at one or two frames, 8.1 ms at four — plus
+    // 20 ms when the audio has to be resampled). That is the schedule
+    // research/eval/live_vs_zero.py registered, so the two run on the same
+    // blocks. Four frames a call is the default, as in the core.
     std::string beat_this_live_path;
-    double beat_this_live_chunk = 1.0;
+    double beat_this_live_chunk = 4.0;
     double beat_this_live_delay = -1.0;
     double beat_this_live_shift = 1.0;
     bool beat_this_live_untuned = false;
@@ -795,6 +797,14 @@ int main(int argc, char** argv) {
     // somebody else's decoder it is worth knowing whether ours has a setting.
     double live_roughening = 0.0;
     double live_regeneration = -1.0;  // 0 is a meaningful value here
+    // The filter's beat window. resolveFilter still floors it at a frame and a
+    // half of the live ODF's hop, so it is only exact where it clears that.
+    double live_beat_window = 0.0;
+    // Non-zero: give the live tracker the configuration the C API gives it for
+    // this rate (liveConfigFor) instead of the analysis ODF's. A tracker fed
+    // through observe() never runs that ODF, but its hop still sets the beat
+    // window's floor: 0.087 for a 22,050 Hz file against the phone's 0.05.
+    double live_capture_config = 0.0;
 
     // The filter's own sampling, which no run had varied: one fixed seed and a
     // cloud of 512. The tracker turns differences far below audibility into
@@ -898,6 +908,8 @@ int main(int argc, char** argv) {
         {"--live-beat-gain", &live_beat_gain},
         {"--live-roughening", &live_roughening},
         {"--live-regeneration", &live_regeneration},
+        {"--live-beat-window", &live_beat_window},
+        {"--live-capture-config", &live_capture_config},
         {"--live-rng-seed", &live_rng_seed},
         {"--live-particles", &live_particles},
         {"--live-anchor-width", &live_anchor_width},
@@ -1333,10 +1345,15 @@ int main(int argc, char** argv) {
                      "                     1 is the default and what everything before\n"
                      "                     the octave-veto work was measured at\n"
                      "  --live-anchor-veto <file> onset close committed_bpm rows\n"
+                     "  --live-beat-window <w>    the filter's beat window, in periods\n"
+                     "                            (still floored at 1.5 live-ODF hops)\n"
+                     "  --live-capture-config 1   configure the live tracker as the C API\n"
+                     "                            does for this rate, not from the analysis ODF\n"
                      "  --beat-this-live <onnx>   Beat This! Live step graph as the live front end\n"
                      "                            (tuned tracker unless --beat-this-live-untuned)\n"
-                     "  --beat-this-live-chunk N  frames per network call (1)\n"
-                     "  --beat-this-live-delay S  release S after each frame's time (registered schedule)\n"
+                     "  --beat-this-live-chunk N  frames per network call (4)\n"
+                     "  --beat-this-live-delay S  release a chunk S after its last frame's time\n"
+                     "                            (default: the registered schedule)\n"
                      "  --beat-this-live-shift N  label shift of the checkpoint (1; 3 for Zero)\n"
                      "  --live-margin-abstain    publish nothing while the margin is weak\n"
                      "                           (a diagnostic bound, not a shippable mode)\n"
@@ -1511,6 +1528,7 @@ int main(int argc, char** argv) {
     double live_bpm = 0.0;
     double live_confidence = 0.0;
     double live_tempo_spread_octaves = 0.0;
+    double live_beat_window_used = 0.0;
     tiktak::tracking::LiveTracker::Stats live_stats;
     std::vector<double> live_times, live_bpms, live_confidences;
     std::vector<double> live_tempo_spreads_octaves;
@@ -1689,6 +1707,9 @@ int main(int argc, char** argv) {
 #endif
         tiktak::tracking::LiveConfig live_config;
         live_config.odf = config.odf;
+        if (live_capture_config > 0.0) {
+            live_config.odf = tiktak::tracking::liveConfigFor(config.odf.sampleRate).odf;
+        }
         // Before the explicit flags, so any of them can still override it.
         if (!beat_this_live_path.empty() && !beat_this_live_untuned) {
             tiktak::tracking::tuneForBeatThisLive(live_config);
@@ -1715,6 +1736,7 @@ int main(int argc, char** argv) {
         if (live_regeneration >= 0.0) {
             live_config.filter.regeneration = live_regeneration;
         }
+        if (live_beat_window > 0.0) live_config.filter.beat_window = live_beat_window;
         if (live_rng_seed > 0.0) {
             live_config.filter.seed = static_cast<std::uint64_t>(live_rng_seed);
         }
@@ -1893,25 +1915,41 @@ int main(int argc, char** argv) {
             front_config.label_shift = static_cast<int>(beat_this_live_shift);
             tiktak::ml::BeatThisLiveFrontEnd front(
                 front_config, &tiktak::ml::BeatThisLiveSession::runStep, &live_session);
+            // The p95 cost of one call, as research/eval/PREREGISTERED_live_vs_zero.md
+            // pinned it for beat_this_live (ORT, one i5-9300H core).
+            const double step_cost = front_config.chunk_frames >= 4 ? 0.0081 : 0.0096;
             const double delay =
                 beat_this_live_delay >= 0.0
                     ? beat_this_live_delay
-                    : 512.0 / 22050.0 + 0.0061 + (std::fabs(rate - 22050.0) < 1e-6 ? 0.0 : 0.020);
+                    : 512.0 / 22050.0 + step_cost +
+                          (std::fabs(rate - 22050.0) < 1e-6 ? 0.0 : 0.020);
             struct Pending { double time, beat, downbeat, release; };
             struct Queue {
                 std::deque<Pending> items;
                 double shift_sec = 0.0;
                 double delay = 0.0;
+                std::int64_t chunk = 1;
+                std::int64_t frames = 0;       // since the stream (re)started
                 static void sink(void* context, double time_sec, double beat, double downbeat) {
                     auto* self = static_cast<Queue*>(context);
-                    // Released `delay` after the frame's own time, which is
-                    // the observation time less the label shift.
+                    // A chunk's frames go together, `delay` after the time of
+                    // its last frame: the call cannot start before that frame
+                    // exists. A frame's own time is its observation time less
+                    // the label shift.
+                    const std::int64_t index = self->frames++;
+                    const std::int64_t last = (index / self->chunk + 1) * self->chunk - 1;
+                    const double frame_time = time_sec - self->shift_sec;
                     self->items.push_back(
-                        {time_sec, beat, downbeat, time_sec - self->shift_sec + self->delay});
+                        {time_sec, beat, downbeat,
+                         frame_time +
+                             static_cast<double>(last - index) /
+                                 tiktak::ml::BeatThisLiveFrontEnd::kFrameRate +
+                             self->delay});
                 }
             } queue;
             queue.shift_sec = beat_this_live_shift / tiktak::ml::BeatThisLiveFrontEnd::kFrameRate;
             queue.delay = delay;
+            queue.chunk = static_cast<std::int64_t>(front.config().chunk_frames);
             for (std::size_t pos = 0; pos < samples.size(); pos += kLiveBlock) {
                 const std::size_t take = std::min(kLiveBlock, samples.size() - pos);
                 const double block_start = now;
@@ -1921,6 +1959,7 @@ int main(int argc, char** argv) {
                 online_policy.decision_time_sec = now;
                 if (!front.process(block_start, samples.data() + pos, take, &Queue::sink, &queue)) {
                     live_network_failed = true;
+                    queue.frames = 0;          // the front end has reset itself
                 }
                 while (!queue.items.empty() && queue.items.front().release <= now + 1e-9) {
                     const Pending& p = queue.items.front();
@@ -2083,6 +2122,7 @@ int main(int argc, char** argv) {
         live_confidence = final.confidence;
         live_tempo_spread_octaves = final.tempo_spread_octaves;
         live_stats = tracker.stats();
+        live_beat_window_used = tracker.beatWindow();
         live_beats_per_bar = tracker.beatsPerBar();
         live_octave_offset = tracker.octaveOffset();
         beats = live_beats;
@@ -2340,6 +2380,7 @@ int main(int argc, char** argv) {
         // and the only way to tell a tracker that lost the grid from one that
         // found it too late — which look identical in the beat list.
         std::printf("  \"live_frames\": %zu,\n", live_stats.frames);
+        std::printf("  \"live_beat_window\": %.17g,\n", live_beat_window_used);
 #if TIKTAK_HAVE_ML
         if (!beat_this_live_path.empty()) {
             std::printf("  \"beat_this_live_frames\": %zu,\n", live_network_frames);

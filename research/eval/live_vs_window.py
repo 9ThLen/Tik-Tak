@@ -321,34 +321,50 @@ def config_key(system: str, window: dict | None, params: dict) -> str:
     return json.dumps({"system": system, "window": window, "params": params}, sort_keys=True)
 
 
+def activation_flags(folder: pathlib.Path, values, times, emit) -> list[str]:
+    """Write one replay's values, timestamps and release blocks; their flags."""
+    np.savetxt(folder / "values.txt", values, fmt="%.9g")
+    np.savetxt(folder / "times.txt", times, fmt="%.9f")
+    np.savetxt(folder / "emit.txt", emit, fmt="%d")
+    return ["--live-activation", str(folder / "values.txt"),
+            "--activation-times", str(folder / "times.txt"),
+            "--activation-emit", str(folder / "emit.txt"),
+            "--activation-model-timing", "--activation-fps", str(FPS)]
+
+
 def replay(binary: pathlib.Path, case: dict, cache: pathlib.Path, system: str,
            window: dict | None, params: dict, seed: int) -> dict:
+    def inputs(folder: pathlib.Path) -> list[str]:
+        if system == "beatnet":
+            return ["--live", "--live-model", str(window["model"])]
+        extra: list[str] = []
+        with np.load(cache / f"{case['name']}.npz") as data:
+            if system == "window":
+                values, times, emit, _ = window_stream(data, **window)
+            else:
+                values, times, emit = live_stream(data)
+            if system == "both":
+                rows = octave_schedule(data, **window)
+                if rows:
+                    np.savetxt(folder / "octave.txt", np.asarray(rows), fmt="%.9f")
+                    extra = ["--live-anchor-veto", str(folder / "octave.txt")]
+        return extra + activation_flags(folder, values, times, emit)
+
+    return replay_with(binary, case, params, seed, inputs)
+
+
+def replay_with(binary: pathlib.Path, case: dict, params: dict, seed: int, inputs) -> dict:
+    """Run dump_analysis on one case and score it.
+
+    `inputs(folder)` writes whatever the replay needs into a scratch folder and
+    returns the flags that hand it over; they follow the tracker parameters.
+    """
     command = [str(binary), str(case["audio"]), "--live-sample-hz", "50",
                "--live-rng-seed", str(seed)]
     for flag, value in params.items():
         command += [flag, repr(float(value))]
     with tempfile.TemporaryDirectory() as directory:
-        folder = pathlib.Path(directory)
-        if system == "beatnet":
-            command += ["--live", "--live-model", str(window["model"])]
-        else:
-            with np.load(cache / f"{case['name']}.npz") as data:
-                if system == "window":
-                    values, times, emit, _ = window_stream(data, **window)
-                else:
-                    values, times, emit = live_stream(data)
-                if system == "both":
-                    rows = octave_schedule(data, **window)
-                    if rows:
-                        np.savetxt(folder / "octave.txt", np.asarray(rows), fmt="%.9f")
-                        command += ["--live-anchor-veto", str(folder / "octave.txt")]
-            np.savetxt(folder / "values.txt", values, fmt="%.9g")
-            np.savetxt(folder / "times.txt", times, fmt="%.9f")
-            np.savetxt(folder / "emit.txt", emit, fmt="%d")
-            command += ["--live-activation", str(folder / "values.txt"),
-                        "--activation-times", str(folder / "times.txt"),
-                        "--activation-emit", str(folder / "emit.txt"),
-                        "--activation-model-timing", "--activation-fps", str(FPS)]
+        command += inputs(pathlib.Path(directory))
         done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8",
                               errors="replace", check=False)
     if done.returncode != 0:
@@ -359,14 +375,20 @@ def replay(binary: pathlib.Path, case: dict, cache: pathlib.Path, system: str,
     keep = ("f_measure", "cmlt", "amlt", "p70", "r70", "usable", "usable_any_octave",
             "first_beat_at", "worst_wrong_octave_sec", "correct_share_of_eligible")
     row = {k: scored.get(k) for k in keep}
-    row.update(name=case["name"], seed=seed, ok=bool(scored.get("ok", True)))
+    row.update(name=case["name"], seed=seed, ok=bool(scored.get("ok", True)),
+               # What the tracker ran with, which a flag does not always set:
+               # resolveFilter floors it (None from binaries before 2026-12-10).
+               live_beat_window=payload.get("live_beat_window"))
     return row
 
 
-def run_grid(binary, cases, cache, system, window, params, workers=4) -> list[dict]:
+def run_grid(binary, cases, cache, system, window, params, workers=4,
+             runner=None) -> list[dict]:
+    """Every case under every seed; `runner` replaces `replay` for other studies."""
+    runner = runner or replay
     jobs = [(case, seed) for case in cases for seed in SEEDS]
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        return list(pool.map(lambda job: replay(binary, job[0], cache, system, window,
+        return list(pool.map(lambda job: runner(binary, job[0], cache, system, window,
                                                 params, job[1]), jobs))
 
 
@@ -402,14 +424,14 @@ def select_window(binary, cases, cache) -> dict:
     return {"candidates": results, "chosen": best["window"]}
 
 
-def tune(binary, cases, cache, system, window) -> dict:
+def tune(binary, cases, cache, system, window, runner=None) -> dict:
     params = dict(SHIPPED)
     tried: dict[str, dict] = {}
 
     def evaluate(candidate: dict) -> dict:
         key = config_key(system, window, candidate)
         if key not in tried:
-            rows = run_grid(binary, cases, cache, system, window, candidate)
+            rows = run_grid(binary, cases, cache, system, window, candidate, runner=runner)
             tried[key] = {"params": dict(candidate), **summary(rows)}
             print(json.dumps({"system": system, **tried[key]}), flush=True)
         return tried[key]

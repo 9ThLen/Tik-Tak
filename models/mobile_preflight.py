@@ -21,11 +21,23 @@ a MAC count over a symbolic time axis is not a number. The shape given should
 be the one the shell will actually feed -- for Beat This! the 1500-frame chunk
 `export_beat_this.py` exports and the harness runs.
 
+A graph with several inputs, such as the Beat This! Live step (a spectrogram
+chunk, a position and 22 state tensors), names each input whose shape is not
+already fixed, and only those:
+
+    python models/mobile_preflight.py models/beat_this_live_step.onnx \
+        --shape spect=1,4,128 --output <outside-repository>/preflight.json
+
+An input left symbolic is refused rather than guessed.
+
 **MACs count MatMul, Gemm, Conv and LSTM, and MatMulInteger, and nothing
 else.** Any other op that takes a weight matrix -- an initializer of rank two
 or more, such as ConvInteger or DynamicQuantizeLSTM in a quantised graph -- is
-named in `macs_uncounted_ops`, so a partial number cannot pass for a complete
-one. Counted on the graph as exported, before ORT fuses anything.
+named in `macs_uncounted_ops`, and a counted op whose shapes inference could
+not resolve is named in `macs_unshaped_nodes`, so a partial number cannot pass
+for a complete one. Counted on the graph as exported, before ORT fuses
+anything. An attention product (two activations, no weight) is a MatMul like
+any other and is counted.
 
 `parameters` is every initializer element, so a quantised graph's scales and
 zero points are included in it.
@@ -53,7 +65,7 @@ if str(REPOSITORY) not in sys.path:
 
 from research.eval.provenance import provenance  # noqa: E402
 
-SCHEMA = "tiktak.mobile_preflight/v1"
+SCHEMA = "tiktak.mobile_preflight/v2"   # v2: "inputs" for every graph input, "macs_unshaped_nodes"
 
 COUNTED = {"MatMul", "MatMulInteger", "Gemm", "Conv", "LSTM"}
 
@@ -64,35 +76,45 @@ def _dims(value: onnx.ValueInfoProto) -> list[int] | None:
     return None if None in dims else dims
 
 
-def _macs(model: onnx.ModelProto) -> tuple[int, dict[str, int]]:
+def _macs(model: onnx.ModelProto) -> tuple[int, dict[str, int], list[str]]:
+    """(total, by op, names of counted-op nodes whose shapes were unknown)."""
     graph = model.graph
     shapes = {v.name: _dims(v) for v in (*graph.input, *graph.value_info,
                                          *graph.output)}
     shapes.update({t.name: list(t.dims) for t in graph.initializer})
     by_op: collections.Counter[str] = collections.Counter()
+    unshaped: list[str] = []
     for node in graph.node:
         op = node.op_type
         if op in ("MatMul", "MatMulInteger"):
             a, out = shapes.get(node.input[0]), shapes.get(node.output[0])
             if a and out:
                 by_op[op] += math.prod(out) * a[-1]
+            else:
+                unshaped.append(node.name or op)
         elif op == "Gemm":
             a, out = shapes.get(node.input[0]), shapes.get(node.output[0])
             trans_a = any(x.name == "transA" and x.i for x in node.attribute)
             if a and out:
                 by_op[op] += math.prod(out) * (a[0] if trans_a else a[1])
+            else:
+                unshaped.append(node.name or op)
         elif op == "Conv":
             w, out = shapes.get(node.input[1]), shapes.get(node.output[0])
             if w and out:
                 # w is (out_ch, in_ch / group, *kernel): each output element
                 # reads exactly w[1:] inputs, grouping included.
                 by_op[op] += math.prod(out) * math.prod(w[1:])
+            else:
+                unshaped.append(node.name or op)
         elif op == "LSTM":
             x, w, r = (shapes.get(n) for n in node.input[:3])
             if x and w and r:
                 # x (seq, batch, input); w (dirs, 4H, input); r (dirs, 4H, H)
                 by_op[op] += x[0] * x[1] * w[0] * w[1] * (w[2] + r[2])
-    return sum(by_op.values()), dict(by_op)
+            else:
+                unshaped.append(node.name or op)
+    return sum(by_op.values()), dict(by_op), unshaped
 
 
 def _uncounted(graph: onnx.GraphProto) -> list[str]:
@@ -112,13 +134,36 @@ def _partitions(info) -> dict:
     }
 
 
-def preflight(model_path: pathlib.Path, shape: list[int]) -> dict:
+def _fix_inputs(graph: onnx.GraphProto,
+                shapes: list[int] | dict[str, list[int]]) -> list[dict]:
+    """Fix the given input shapes; refuse any input that stays symbolic.
+
+    A bare list is the one-input form and names the graph's only input.
+    """
+    inputs = [i for i in graph.input
+              if i.name not in {t.name for t in graph.initializer}]
+    if not isinstance(shapes, dict):
+        if len(inputs) != 1:
+            raise ValueError(f"the graph has {len(inputs)} inputs; name the one to "
+                             "fix, as name=d,d,...")
+        shapes = {inputs[0].name: list(shapes)}
+    names = {i.name for i in inputs}
+    unknown = sorted(set(shapes) - names)
+    if unknown:
+        raise ValueError(f"no graph input named {', '.join(unknown)}")
+    for name, shape in shapes.items():
+        make_input_shape_fixed(graph, name, shape)
+    symbolic = sorted(i.name for i in inputs if _dims(i) is None)
+    if symbolic:
+        raise ValueError(f"inputs still symbolic, give their shapes: {', '.join(symbolic)}")
+    return [{"name": i.name, "shape": _dims(i),
+             "given": i.name in shapes} for i in inputs]
+
+
+def preflight(model_path: pathlib.Path,
+              shapes: list[int] | dict[str, list[int]]) -> dict:
     model = onnx.load(str(model_path))
-    inputs = [i for i in model.graph.input
-              if i.name not in {t.name for t in model.graph.initializer}]
-    if len(inputs) != 1:
-        raise ValueError(f"expected one graph input, found {len(inputs)}")
-    make_input_shape_fixed(model.graph, inputs[0].name, shape)
+    inputs = _fix_inputs(model.graph, shapes)
 
     parameters = 0
     parameter_bytes: collections.Counter[str] = collections.Counter()
@@ -128,7 +173,7 @@ def preflight(model_path: pathlib.Path, shape: list[int]) -> dict:
         parameter_bytes[str(array.dtype)] += array.nbytes
     ops = collections.Counter(node.op_type for node in model.graph.node)
 
-    macs, macs_by_op = _macs(onnx.shape_inference.infer_shapes(model))
+    macs, macs_by_op, unshaped = _macs(onnx.shape_inference.infer_shapes(model))
 
     # The same path ORT's own checker takes: basic optimisation, then shape
     # inference, then partitioning against each EP's op list.
@@ -154,7 +199,7 @@ def preflight(model_path: pathlib.Path, shape: list[int]) -> dict:
         "provenance": provenance(REPOSITORY, {"model": model_path},
                                  onnx=onnx.__version__,
                                  onnxruntime=onnxruntime.__version__),
-        "input": {"name": inputs[0].name, "shape": shape},
+        "inputs": inputs,
         # Values whose shape is still symbolic after the input was fixed. ORT's
         # per-EP count of nodes "unsupported due to dynamic input" is not
         # reported: it treats an omitted optional input ('') as dynamic, so it
@@ -167,6 +212,7 @@ def preflight(model_path: pathlib.Path, shape: list[int]) -> dict:
         "macs": macs,
         "macs_by_op": macs_by_op,
         "macs_uncounted_ops": _uncounted(model.graph),
+        "macs_unshaped_nodes": unshaped,
         "execution_providers": {name: _partitions(info)
                                 for name, info in eps.items()},
     }
@@ -175,13 +221,25 @@ def preflight(model_path: pathlib.Path, shape: list[int]) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("model", type=pathlib.Path)
-    parser.add_argument("--shape", required=True,
-                        type=lambda s: [int(d) for d in s.split(",")],
-                        help="fixed input shape, e.g. 1,1500,128")
+    parser.add_argument("--shape", required=True, action="append",
+                        help="fixed input shape: d,d,... for a one-input graph "
+                             "(e.g. 1,1500,128), or name=d,d,... once per "
+                             "symbolic input of a graph with several")
     parser.add_argument("--output", type=pathlib.Path,
                         help="write JSON here instead of stdout")
     args = parser.parse_args(argv)
-    text = json.dumps(preflight(args.model, args.shape), indent=1) + "\n"
+
+    def dims(text: str) -> list[int]:
+        return [int(d) for d in text.split(",")]
+
+    if len(args.shape) == 1 and "=" not in args.shape[0]:
+        shapes: list[int] | dict[str, list[int]] = dims(args.shape[0])
+    elif all("=" in s for s in args.shape):
+        shapes = {name: dims(value)
+                  for name, value in (s.split("=", 1) for s in args.shape)}
+    else:
+        parser.error("give one bare shape, or name=shape for every --shape")
+    text = json.dumps(preflight(args.model, shapes), indent=1) + "\n"
     if args.output:
         args.output.write_text(text, encoding="utf-8")
     else:

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "support.hpp"
+#include "tiktak/tiktak.h"
 #include "tracking/live.hpp"
 
 using tiktak::ml::BeatThisLiveConfig;
@@ -118,6 +119,22 @@ TEST(BeatThisLiveFrontEnd, ChunkingChangesWhenNotWhat) {
     for (std::size_t size : four_network.sizes) EXPECT_EQ(size, 4u);
 }
 
+// Four frames a call is the chosen default (PREREGISTERED_live_vs_zero.md): a
+// shell that sets nothing must get it, with positions stepping by four.
+TEST(BeatThisLiveFrontEnd, DefaultsToFourFramesACall) {
+    const std::vector<float> audio = tiktak::test::clickTrack(120.0, 2.0, 48000.0);
+    FakeNetwork network;
+    BeatThisLiveConfig defaults;
+    EXPECT_EQ(defaults.chunk_frames, 4u);
+    BeatThisLiveFrontEnd front(defaults, &FakeNetwork::step, &network);
+    run(front, audio, 48000.0, 0.0);
+    ASSERT_GT(network.sizes.size(), 20u);
+    for (std::size_t i = 0; i < network.sizes.size(); ++i) {
+        EXPECT_EQ(network.sizes[i], 4u);
+        EXPECT_EQ(network.positions[i], static_cast<std::int64_t>(4 * i));
+    }
+}
+
 // The network's state is the runner's, and position is how it knows where in
 // the stream a step falls: contiguous from zero, and zero again after a reset,
 // which is the runner's cue to start from zero state.
@@ -170,14 +187,115 @@ TEST(BeatThisLiveFrontEnd, ReportsHowLongAFrameWaitsForItsFeatures) {
     EXPECT_LT(device_rate.featureLatencySec(), 512.0 / 22050.0 + 0.0005);
 }
 
-// The two settings the registered comparison moved, and only those two.
-TEST(TuneForBeatThisLive, MovesTheGainAndThePriorRateAndNothingElse) {
+// The two settings the registered comparison moved, the window those runs
+// had, and nothing else.
+TEST(TuneForBeatThisLive, MovesTheGainThePriorRateAndTheWindowAndNothingElse) {
     tiktak::tracking::LiveConfig shipped;
     tiktak::tracking::LiveConfig tuned;
     tiktak::tracking::tuneForBeatThisLive(tuned);
     EXPECT_DOUBLE_EQ(tuned.filter.observation_gain, 18.0);
     EXPECT_DOUBLE_EQ(tuned.filter.prior_rate, 1.6);
+    EXPECT_EQ(tuned.filter.beat_window, 1.5 * (512.0 / 22050.0) / (60.0 / 150.0));
     EXPECT_DOUBLE_EQ(tuned.filter.onset_exponent, shipped.filter.onset_exponent);
     EXPECT_DOUBLE_EQ(tuned.filter.prior_centre_bpm, shipped.filter.prior_centre_bpm);
     EXPECT_DOUBLE_EQ(tuned.anchor_width_octaves, shipped.anchor_width_octaves);
+}
+
+// The window is the GTZAN one whatever the capture rate: the floor used to
+// give 0.0871 at 22,050 Hz through the analysis ODF and 0.05 at 48 kHz, and the
+// pinned value has to equal the first to the last bit so that nothing measured
+// at 22,050 Hz moves.
+TEST(TuneForBeatThisLive, RunsTheGtzanWindowAtEveryCaptureRate) {
+    using tiktak::tracking::LiveConfig;
+    using tiktak::tracking::LiveTracker;
+    LiveConfig analysis;
+    analysis.odf.sampleRate = 22050.0;
+    analysis.odf.hopSize = 512;
+    const double gtzan = LiveTracker(analysis).beatWindow();
+    tiktak::tracking::tuneForBeatThisLive(analysis);
+    EXPECT_EQ(LiveTracker(analysis).beatWindow(), gtzan);
+
+    for (const double rate : {16000.0, 22050.0, 44100.0, 48000.0, 96000.0}) {
+        LiveConfig capture = tiktak::tracking::liveConfigFor(rate);
+        tiktak::tracking::tuneForBeatThisLive(capture);
+        EXPECT_EQ(LiveTracker(capture).beatWindow(), gtzan) << rate;
+    }
+}
+
+// The C API is the same path, not a second one: a shell going through
+// tiktak.h must hear exactly the beats the core's own classes produce, at the
+// capture rate a phone records at, with the tracker tuned the same way.
+namespace {
+
+int apiStep(void* context, const float* spectrogram, size_t frames, size_t mels,
+            int64_t position, float* beat_logits, float* downbeat_logits) {
+    return FakeNetwork::step(context, spectrogram, frames, mels, position, beat_logits,
+                             downbeat_logits)
+               ? 1
+               : 0;
+}
+
+}  // namespace
+
+TEST(BeatThisLiveApiParity, TheCApiHandsOutTheCoresBeatsExactly) {
+    constexpr double kRate = 48000.0;
+    constexpr std::size_t kBlock = 512;
+    const std::vector<float> audio = tiktak::test::clickTrack(126.0, 30.0, kRate);
+
+    // The core's classes, as dump_analysis and the desktop shell use them.
+    FakeNetwork core_network;
+    BeatThisLiveFrontEnd core_front(BeatThisLiveConfig{kRate, 4, 1}, &FakeNetwork::step,
+                                    &core_network);
+    tiktak::tracking::LiveConfig tracker_config = tiktak::tracking::liveConfigFor(kRate);
+    tiktak::tracking::tuneForBeatThisLive(tracker_config);
+    tiktak::tracking::LiveTracker core_tracker(tracker_config);
+
+    // The C API, from its defaults.
+    FakeNetwork api_network;
+    tt_beat_this_live_config front_cfg;
+    tt_beat_this_live_config_defaults(&front_cfg, kRate);
+    tt_beat_this_live* api_front = tt_beat_this_live_create(&front_cfg, &apiStep, &api_network, nullptr);
+    tt_live_config live_cfg;
+    tt_live_config_defaults(&live_cfg, kRate);
+    tt_live* api_tracker = tt_live_create_for_beat_this_live(&live_cfg, nullptr);
+    ASSERT_NE(api_front, nullptr);
+    ASSERT_NE(api_tracker, nullptr);
+
+    std::vector<Observation> core_seen;
+    std::vector<Observation> api_seen;
+    std::vector<double> core_beats;
+    std::vector<double> api_beats;
+    std::size_t core_done = 0;
+    std::size_t api_done = 0;
+    double now = 0.0;
+    for (std::size_t i = 0; i + kBlock <= audio.size(); i += kBlock) {
+        ASSERT_TRUE(core_front.process(now, audio.data() + i, kBlock, &collect, &core_seen));
+        ASSERT_EQ(tt_beat_this_live_process(api_front, now, audio.data() + i, kBlock, &collect,
+                                            &api_seen),
+                  1);
+        now += static_cast<double>(kBlock) / kRate;
+        for (; core_done < core_seen.size(); ++core_done) {
+            const Observation& o = core_seen[core_done];
+            core_tracker.observe(o.time, o.beat, o.downbeat);
+        }
+        for (; api_done < api_seen.size(); ++api_done) {
+            const Observation& o = api_seen[api_done];
+            tt_live_observe(api_tracker, o.time, o.beat, o.downbeat);
+        }
+        double beat = 0.0;
+        while (core_tracker.takeBeat(now, 0.05, &beat)) core_beats.push_back(beat);
+        while (tt_live_take_beat(api_tracker, now, 0.05, &beat)) api_beats.push_back(beat);
+    }
+
+    ASSERT_EQ(core_seen.size(), api_seen.size());
+    for (std::size_t i = 0; i < core_seen.size(); ++i) {
+        EXPECT_EQ(core_seen[i].time, api_seen[i].time);
+        EXPECT_EQ(core_seen[i].beat, api_seen[i].beat);
+        EXPECT_EQ(core_seen[i].downbeat, api_seen[i].downbeat);
+    }
+    ASSERT_GT(core_beats.size(), 10u);
+    EXPECT_EQ(core_beats, api_beats);
+
+    tt_beat_this_live_destroy(api_front);
+    tt_live_destroy(api_tracker);
 }

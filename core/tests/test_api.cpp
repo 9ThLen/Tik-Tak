@@ -1558,3 +1558,255 @@ TEST(LiveApi, ManualModeWaitsForTheRoomAndThenKeepsTheUsersTempo) {
     EXPECT_EQ(tt_live_manual_tempo(live.handle), 120.0);
     EXPECT_EQ(tt_live_waiting(live.handle), 1);
 }
+
+// --------------------------------------------------------- Beat This! Live --
+
+namespace {
+
+// The shell's network, as a C function: stateless, so how frames are grouped
+// into calls cannot change what it answers, and with logits that depend on
+// each frame's own features, so a frame read from the wrong place would show.
+struct FakeStep {
+    std::vector<int64_t> positions;
+    std::vector<size_t> sizes;
+    int64_t fail_at = -1;
+};
+
+int fakeStep(void* context, const float* spectrogram, size_t frames, size_t mels,
+             int64_t position, float* beat_logits, float* downbeat_logits) {
+    auto* self = static_cast<FakeStep*>(context);
+    if (self->fail_at >= 0 && position >= self->fail_at) return 0;
+    self->positions.push_back(position);
+    self->sizes.push_back(frames);
+    for (size_t f = 0; f < frames; ++f) {
+        double sum = 0.0;
+        for (size_t m = 0; m < mels; ++m) sum += spectrogram[f * mels + m];
+        beat_logits[f] = static_cast<float>(sum / static_cast<double>(mels) - 2.0);
+        downbeat_logits[f] = static_cast<float>(-sum / static_cast<double>(mels));
+    }
+    return 1;
+}
+
+struct Observed {
+    double time;
+    double beat;
+    double downbeat;
+};
+
+void keep(void* context, double time, double beat, double downbeat) {
+    static_cast<std::vector<Observed>*>(context)->push_back({time, beat, downbeat});
+}
+
+struct FrontHandle {
+    tt_beat_this_live* ptr = nullptr;
+    ~FrontHandle() { tt_beat_this_live_destroy(ptr); }
+};
+
+struct LiveHandle {
+    tt_live* ptr = nullptr;
+    ~LiveHandle() { tt_live_destroy(ptr); }
+};
+
+}  // namespace
+
+TEST(BeatThisLiveApi, DefaultsToFourFramesACallAndTheLiveCheckpointsShift) {
+    tt_beat_this_live_config cfg;
+    tt_beat_this_live_config_defaults(&cfg, 48000.0);
+    EXPECT_EQ(cfg.sample_rate, 48000.0);
+    EXPECT_EQ(cfg.chunk_frames, 4);
+    EXPECT_EQ(cfg.label_shift, 1);
+}
+
+TEST(BeatThisLiveApi, RefusesWhatItCannotRun) {
+    FakeStep step;
+    const auto refused = [&step](tt_beat_this_live_config cfg, bool with_step = true) {
+        tt_status status = TT_OK;
+        tt_beat_this_live* front =
+            tt_beat_this_live_create(&cfg, with_step ? &fakeStep : nullptr, &step, &status);
+        tt_beat_this_live_destroy(front);
+        return front == nullptr && status == TT_ERR_INVALID_ARG;
+    };
+    tt_beat_this_live_config good;
+    tt_beat_this_live_config_defaults(&good, 48000.0);
+    EXPECT_TRUE(refused(good, false));
+
+    for (const double rate : {0.0, -48000.0, 48000.5, 47999.0, std::nan("")}) {
+        tt_beat_this_live_config cfg = good;
+        cfg.sample_rate = rate;
+        EXPECT_TRUE(refused(cfg)) << rate;
+    }
+    for (const int chunk : {-1, TT_BEAT_THIS_LIVE_MAX_CHUNK + 1}) {
+        tt_beat_this_live_config cfg = good;
+        cfg.chunk_frames = chunk;
+        EXPECT_TRUE(refused(cfg)) << chunk;
+    }
+    tt_beat_this_live_config negative_shift = good;
+    negative_shift.label_shift = -1;
+    EXPECT_TRUE(refused(negative_shift));
+
+    tt_status status = TT_ERR_UNSUPPORTED;
+    EXPECT_EQ(tt_beat_this_live_create(nullptr, &fakeStep, &step, &status), nullptr);
+    EXPECT_EQ(status, TT_ERR_INVALID_ARG);
+
+    // Every usual capture rate, and zeros meaning the defaults.
+    for (const double rate : {8000.0, 16000.0, 22050.0, 44100.0, 48000.0, 96000.0, 192000.0}) {
+        tt_beat_this_live_config cfg = {rate, 0, 0};
+        FrontHandle front;
+        front.ptr = tt_beat_this_live_create(&cfg, &fakeStep, &step, &status);
+        EXPECT_NE(front.ptr, nullptr) << rate;
+        EXPECT_EQ(status, TT_OK) << rate;
+    }
+}
+
+// Four frames a call by default, positions counted from zero, and every frame
+// stamped at the stream's start plus its own index plus the label shift.
+TEST(BeatThisLiveApi, RunsTheNetworkFourFramesAtATimeOnTheCaptureClock) {
+    const auto audio = tiktak::test::clickTrack(120.0, 2.0, 48000.0);
+    FakeStep step;
+    tt_beat_this_live_config cfg;
+    tt_beat_this_live_config_defaults(&cfg, 48000.0);
+    FrontHandle front;
+    front.ptr = tt_beat_this_live_create(&cfg, &fakeStep, &step, nullptr);
+    ASSERT_NE(front.ptr, nullptr);
+
+    std::vector<Observed> got;
+    const double start = 7.25;
+    for (size_t i = 0; i < audio.size(); i += 480) {
+        const size_t n = std::min<size_t>(480, audio.size() - i);
+        ASSERT_EQ(tt_beat_this_live_process(front.ptr, start + static_cast<double>(i) / 48000.0,
+                                            audio.data() + i, n, &keep, &got),
+                  1);
+    }
+    ASSERT_GT(got.size(), 80u);
+    EXPECT_EQ(got.size() % 4, 0u);
+    for (size_t i = 0; i < got.size(); ++i) {
+        EXPECT_DOUBLE_EQ(got[i].time, start + static_cast<double>(i + 1) / 50.0) << i;
+        EXPECT_GT(got[i].beat, 0.0);
+        EXPECT_LT(got[i].beat, 1.0);
+    }
+    for (size_t i = 0; i < step.sizes.size(); ++i) {
+        EXPECT_EQ(step.sizes[i], 4u);
+        EXPECT_EQ(step.positions[i], static_cast<int64_t>(4 * i));
+    }
+    EXPECT_EQ(tt_beat_this_live_position(front.ptr), static_cast<int64_t>(got.size()));
+    EXPECT_GT(tt_beat_this_live_latency_sec(front.ptr), 0.023);
+    EXPECT_LT(tt_beat_this_live_latency_sec(front.ptr), 0.025);
+}
+
+// A network that fails takes the stream with it: the call says so, and the
+// next one starts at position zero, which tells the shell's network to start
+// again from zero state.
+TEST(BeatThisLiveApi, AFailedStepStartsTheStreamAgain) {
+    const auto audio = tiktak::test::clickTrack(100.0, 1.0, 44100.0);
+    FakeStep step;
+    step.fail_at = 8;
+    tt_beat_this_live_config cfg;
+    tt_beat_this_live_config_defaults(&cfg, 44100.0);
+    FrontHandle front;
+    front.ptr = tt_beat_this_live_create(&cfg, &fakeStep, &step, nullptr);
+    ASSERT_NE(front.ptr, nullptr);
+
+    std::vector<Observed> got;
+    EXPECT_EQ(tt_beat_this_live_process(front.ptr, 0.0, audio.data(), audio.size(), &keep, &got),
+              0);
+    EXPECT_EQ(got.size(), 8u);
+    EXPECT_EQ(tt_beat_this_live_position(front.ptr), 0);
+
+    step.fail_at = -1;
+    step.positions.clear();
+    EXPECT_EQ(tt_beat_this_live_process(front.ptr, 5.0, audio.data(), audio.size(), &keep, &got),
+              1);
+    ASSERT_FALSE(step.positions.empty());
+    EXPECT_EQ(step.positions.front(), 0);
+    EXPECT_DOUBLE_EQ(got[8].time, 5.0 + 1.0 / 50.0);
+}
+
+// One evidence stream per tracker. A tracker made for observations ignores
+// captured audio, and an ordinary one ignores observations, so a shell that
+// wires both up by mistake gets one clock and one scale, not two.
+TEST(BeatThisLiveApi, ObservationsAndCapturedAudioNeverMix) {
+    tt_live_config cfg;
+    tt_live_config_defaults(&cfg, 48000.0);
+    const auto audio = tiktak::test::clickTrack(120.0, 2.0, 48000.0);
+
+    LiveHandle observed;
+    tt_status status = TT_ERR_UNSUPPORTED;
+    observed.ptr = tt_live_create_for_beat_this_live(&cfg, &status);
+    ASSERT_NE(observed.ptr, nullptr);
+    EXPECT_EQ(status, TT_OK);
+    tt_live_process(observed.ptr, 0.0, audio.data(), audio.size());
+    tt_live_stats stats;
+    tt_live_stats_get(observed.ptr, &stats);
+    EXPECT_EQ(stats.frames, 0u);
+    tt_live_observe(observed.ptr, 0.02, 0.9, 0.1);
+    tt_live_stats_get(observed.ptr, &stats);
+    EXPECT_EQ(stats.frames, 1u);
+
+    LiveHandle plain;
+    plain.ptr = tt_live_create(&cfg, nullptr);
+    ASSERT_NE(plain.ptr, nullptr);
+    tt_live_observe(plain.ptr, 0.02, 0.9, 0.1);
+    tt_live_stats_get(plain.ptr, &stats);
+    EXPECT_EQ(stats.frames, 0u);
+
+    EXPECT_EQ(tt_live_create_for_beat_this_live(nullptr, &status), nullptr);
+    EXPECT_EQ(status, TT_ERR_INVALID_ARG);
+    tt_live_observe(nullptr, 0.0, 0.5, 0.5);
+    EXPECT_EQ(tt_beat_this_live_process(nullptr, 0.0, audio.data(), 10, &keep, nullptr), 0);
+}
+
+// The whole path through the header alone. The network is an oracle that
+// knows a beat falls every 25 frames (120 BPM, from time zero); logit p is
+// about frame p + 1, the checkpoint's shift. If the clock or the shift were
+// wrong anywhere between capture and tracker, the beats would come out off
+// the half-second grid.
+static int oracleStep(void*, const float*, size_t frames, size_t, int64_t position, float* beat_logits,
+                      float* downbeat_logits) {
+    for (size_t f = 0; f < frames; ++f) {
+        const int64_t frame = position + static_cast<int64_t>(f) + 1;
+        beat_logits[f] = frame % 25 == 0 ? 4.0f : -4.0f;
+        downbeat_logits[f] = frame % 100 == 0 ? 4.0f : -4.0f;
+    }
+    return 1;
+}
+
+TEST(BeatThisLiveApi, FollowsTheBeatOnTheCaptureClockEndToEnd) {
+    constexpr double kRate = 48000.0;
+    constexpr size_t kBlock = 512;
+    const std::vector<float> audio(static_cast<size_t>(20.0 * kRate), 0.0f);
+
+    tt_beat_this_live_config front_cfg;
+    tt_beat_this_live_config_defaults(&front_cfg, kRate);
+    FrontHandle front;
+    front.ptr = tt_beat_this_live_create(&front_cfg, &oracleStep, nullptr, nullptr);
+    tt_live_config cfg;
+    tt_live_config_defaults(&cfg, kRate);
+    LiveHandle live;
+    live.ptr = tt_live_create_for_beat_this_live(&cfg, nullptr);
+    ASSERT_NE(front.ptr, nullptr);
+    ASSERT_NE(live.ptr, nullptr);
+
+    // The shell's queue, played here by a vector the audio side drains.
+    std::vector<Observed> queue;
+    size_t delivered = 0;
+    std::vector<double> beats;
+    double now = 0.0;
+    for (size_t i = 0; i + kBlock <= audio.size(); i += kBlock) {
+        ASSERT_EQ(tt_beat_this_live_process(front.ptr, now, audio.data() + i, kBlock, &keep,
+                                            &queue),
+                  1);
+        now += static_cast<double>(kBlock) / kRate;
+        for (; delivered < queue.size(); ++delivered) {
+            tt_live_observe(live.ptr, queue[delivered].time, queue[delivered].beat,
+                            queue[delivered].downbeat);
+        }
+        double beat = 0.0;
+        while (tt_live_take_beat(live.ptr, now, 0.05, &beat)) beats.push_back(beat);
+    }
+
+    ASSERT_GT(beats.size(), 20u);
+    for (size_t i = beats.size() / 2; i < beats.size(); ++i) {
+        EXPECT_NEAR(beats[i] - beats[i - 1], 0.5, 0.01) << "beat " << i;
+        EXPECT_NEAR(beats[i], std::round(beats[i] / 0.5) * 0.5, 0.02) << "beat " << i;
+    }
+}

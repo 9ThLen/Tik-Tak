@@ -1,0 +1,313 @@
+{
+ "schema": "tiktak.beat_window/v1",
+ "command": "evaluate",
+ "registration": "research/eval/PREREGISTERED_beat_window.md",
+ "provenance": {
+  "schema": "tiktak.provenance/v1",
+  "utc": "2026-12-10T15:37:40Z",
+  "commit": "9b12bf939e8a5fdb90c13e812fe8e71c20995587",
+  "tree_clean": true,
+  "python": "3.11.15",
+  "platform": "Windows",
+  "binary": {
+   "name": "dump_analysis.exe",
+   "bytes": 458752,
+   "sha256": "ded3abf1322ed5caa0b9da08e2cc4a3c533cb7b0d0c5c47ff7d0ee144387c1d1"
+  },
+  "splits": {
+   "name": "live_vs_window_splits.json",
+   "bytes": 6272,
+   "sha256": "62a781a306838acd8496eae42e0e348681b3f8ea844d276939eb24127c09f515"
+  },
+  "fresh": {
+   "name": "live_vs_zero_splits.json",
+   "bytes": 12625,
+   "sha256": "04f6d260980c14782db08c66213497c6b7e0cbd4740591edf00d5f4bf01b5328"
+  },
+  "frozen_live": {
+   "name": "tune_live.json",
+   "bytes": 5854,
+   "sha256": "44580006275450c00c66f677fe2e77da74359a4409309a354f03458018a1683f"
+  },
+  "registered": {
+   "name": "evaluate.json",
+   "bytes": 10545357,
+   "sha256": "1a1365159f0beb97491952c30f04288b4d941133503859463ff86e7dedb032f7"
+  }
+ },
+ "seconds": 1736.2361023426056,
+ "result": {
+  "stream": "live_k4",
+  "frozen_live": {
+   "--live-onset-exponent": 3.0,
+   "--live-observation-gain": 18.0,
+   "--live-prior-rate": 1.6,
+   "--live-prior-centre": 150.0,
+   "--live-anchor-width": 0.02
+  },
+  "arms": {
+   "gtzan": {
+    "--live-onset-exponent": 3.0,
+    "--live-observation-gain": 18.0,
+    "--live-prior-rate": 1.6,
+    "--live-prior-centre": 150.0,
+    "--live-anchor-width": 0.02,
+    "--live-beat-window": 0.08707482993197278
+   },
+   "phone": {
+    "--live-onset-exponent": 3.0,
+    "--live-observation-gain": 18.0,
+    "--live-prior-rate": 1.6,
+    "--live-prior-centre": 150.0,
+    "--live-anchor-width": 0.02,
+    "--live-capture-config": 1.0
+   }
+  },
+  "fresh": {
+   "windows": {
+    "gtzan": {
+     "windows": [
+      0.08707482993197278
+     ],
+     "as_registered": true
+    },
+    "phone": {
+     "windows": [
+      0.05
+     ],
+     "as_registered": true
+    }
+   },
+   "reproduces_registered": {
+    "gtzan": {
+     "rows": 2037,
+     "differing": 0,
+     "first": []
+    }
+   },
+   "summary": {
+    "mean_f": {
+     "gtzan": 0.7636120717312029,
+     "phone": 0.7561901723470194
+    },
+    "usable": {
+     "gtzan": 0.5832106038291606,
+     "phone": 0.5763377515954836
+    },
+    "f_contrast": {
+     "n": 679,
+     "difference": -0.007421899384183574,
+     "ci95": [
+      -0.010967404655472792,
+      -0.003958498649315478
+     ],
+     "p": 0.0
+    },
+    "usable_contrast": {
+     "n": 679,
+     "difference": -0.006872852233676977,
+     "ci95": [
+      -0.018163966617574863,
+      0.003927344133529701
+     ],
+     "p": 0.2138
+    },
+    "noninferiority": {
+     "n": 679,
+     "difference": -0.007421899384183574,
+     "ci95": [
+      -0.010967404655472792,
+      -0.003958498649315478
+     ],
+     "p": 0.0749
+    },
+    "n": 679,
+    "failed_runs": {
+     "gtzan": 0,
+     "phone": 0
+    }
+   },
+   "decision": {
+    "keep_phone_window": false,
+    "noninferior": false,
+    "usable_gap": -0.0068728522336769515,
+    "recommendation": "pin the GTZAN window for an observation-fed Beat This! Live"
+   }
+  },
+  "holdout": {
+   "windows": {
+    "gtzan": {
+     "windows": [
+      0.08707482993197278
+     ],
+     "as_registered": true
+    },
+    "phone": {
+     "windows": [
+      0.05
+     ],
+     "as_registered": true
+    }
+   },
+   "reproduces_registered": {
+    "gtzan": {
+     "rows": 600,
+     "differing": 0,
+     "first": []
+    }
+   },
+   "summary": {
+    "mean_f": {
+     "gtzan": 0.7844676435588318,
+     "phone": 0.7760652773613486
+    },
+    "usable": {
+     "gtzan": 0.5766666666666667,
+     "phone": 0.5716666666666667
+    },
+    "f_contrast": {
+     "n": 200,
+     "difference": -0.008402366197483156,
+     "ci95": [
+      -0.015961108207610222,
+      -0.0010266639190227693
+     ],
+     "p": 0.0254
+    },
+    "usable_contrast": {
+     "n": 200,
+     "difference": -0.004999999999999999,
+     "ci95": [
+      -0.023333333333333334,
+      0.013333333333333334
+     ],
+     "p": 0.6246
+    },
+    "noninferiority": {
+     "n": 200,
+     "difference": -0.008402366197483156,
+     "ci95": [
+      -0.015961108207610222,
+      -0.0010266639190227693
+     ],
+     "p": 0.3327
+    },
+    "n": 200,
+    "failed_runs": {
+     "gtzan": 0,
+     "phone": 0
+    }
+   }
+  },
+  "room": {
+   "windows": {
+    "gtzan": {
+     "windows": [
+      0.08707482993197278
+     ],
+     "as_registered": true
+    },
+    "phone": {
+     "windows": [
+      0.05
+     ],
+     "as_registered": true
+    }
+   },
+   "reproduces_registered": {
+    "phone": {
+     "rows": 357,
+     "differing": 0,
+     "first": []
+    }
+   },
+   "summary": {
+    "room": {
+     "mean_f": {
+      "gtzan": 0.722662090502386,
+      "phone": 0.7241853530527239
+     },
+     "usable": {
+      "gtzan": 0.5083333333333333,
+      "phone": 0.5333333333333334
+     },
+     "f_contrast": {
+      "n": 20,
+      "difference": 0.001523262550338049,
+      "ci95": [
+       -0.009218858199311264,
+       0.01043367530772596
+      ],
+      "p": 0.7112
+     },
+     "usable_contrast": {
+      "n": 20,
+      "difference": 0.025,
+      "ci95": [
+       -0.004166666666666671,
+       0.0625
+      ],
+      "p": 0.1812
+     },
+     "noninferiority": {
+      "n": 20,
+      "difference": 0.001523262550338049,
+      "ci95": [
+       -0.009218858199311264,
+       0.01043367530772596
+      ],
+      "p": 0.0192
+     },
+     "n": 20,
+     "failed_runs": {
+      "gtzan": 0,
+      "phone": 0
+     }
+    },
+    "loopback": {
+     "mean_f": {
+      "gtzan": 0.8180020945459427,
+      "phone": 0.8114302655189636
+     },
+     "usable": {
+      "gtzan": 0.6916666666666668,
+      "phone": 0.6833333333333333
+     },
+     "f_contrast": {
+      "n": 20,
+      "difference": -0.006571829026978988,
+      "ci95": [
+       -0.02287239771504931,
+       0.012463107957260602
+      ],
+      "p": 0.457
+     },
+     "usable_contrast": {
+      "n": 20,
+      "difference": -0.008333333333333335,
+      "ci95": [
+       -0.06666666666666667,
+       0.04999999999999999
+      ],
+      "p": 0.7928
+     },
+     "noninferiority": {
+      "n": 20,
+      "difference": -0.006571829026978988,
+      "ci95": [
+       -0.02287239771504931,
+       0.012463107957260602
+      ],
+      "p": 0.3692
+     },
+     "n": 20,
+     "failed_runs": {
+      "gtzan": 0,
+      "phone": 0
+     }
+    }
+   }
+  }
+ },
+ "note": "Per-run rows (one per excerpt, seed and arm) are not committed; rerun eval.beat_window at the provenance commit to regenerate them."
+}

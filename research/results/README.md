@@ -31,6 +31,131 @@ the 2,760 annotated recordings here as evaluation ground, leaving Harmonix,
 RWC and SMC. That is a cost of the ensemble, not merely of testing it, and it is
 the strongest argument for recording new material.
 
+## Beat This! Live at four frames a call: Zero ties on clean audio and loses the room
+
+`live_vs_zero/` holds the registered comparison of
+`eval/PREREGISTERED_live_vs_zero.md`. It runs Beat This! Live and Live Zero at
+one, two and four frames per network call, each through the same `LiveTracker`
+replay.
+
+* **Build:** clean tree at `1355328`. The per-run rows (10 MB) are not
+  committed; `evaluate_summary.json` keeps every summary and interval.
+* **Data:** GTZAN is the test set of both checkpoints.
+* **Cost** (`cost.json`: onnxruntime, one i5-9300H core, p95 per call). A call
+  costs nearly the same at one frame as at four, so the cost per frame falls
+  with the chunk: 9.6, 4.8 and 2.0 ms for Live, 5.0, 2.4 and 1.7 ms for Zero.
+* **Phone accelerators** (`preflight_*.json`). Neither NNAPI nor CoreML takes
+  the step graph (65–83 partitions), so a phone runs it on the CPU. Live costs
+  12.3 M MACs a frame, Zero 10.3 M.
+
+**Primary:** 679 GTZAN excerpts that no earlier split had used. Mean F, with the
+difference from `live_k1` and its 95% interval:
+
+| arm | ms a frame | F | − live_k1 | usable |
+|---|---:|---:|---|---:|
+| live_k1 | 9.6 | 0.772 | — | 58.5% |
+| live_k2 | 4.8 | 0.767 | −0.005 [−0.006, −0.003] | 57.7% |
+| live_k4 | 2.0 | 0.764 | −0.008 [−0.010, −0.006] | 58.3% |
+| zero_k1 | 5.0 | 0.776 | +0.004 [−0.003, +0.012] | 59.9% |
+| zero_k2 | 2.4 | 0.773 | +0.002 [−0.006, +0.009] | 59.5% |
+| zero_k4 | 1.7 | 0.767 | −0.004 [−0.012, +0.003] | 59.2% |
+
+All five arms are non-inferior at the registered margin of 0.02. The rule picks
+the cheapest, `zero_k4`. The 200 Holdout excerpts agree. Tuning the tracker for
+Zero (`tune_zero.json`: gain 18, prior rate 1.6, prior centre 120) was worth
++0.030.
+
+**The room raised the flag the registration provides for.** These are the
+P1-B0 takes of 20 songs, seen before, so this is exploratory:
+
+| | room | loopback |
+|---|---|---|
+| zero_k1 − live_k1 | −0.111 [−0.181, −0.040] | −0.030 [−0.069, +0.004] |
+| zero_k4 − live_k1 | −0.120 [−0.191, −0.046] | −0.041 [−0.082, −0.005] |
+| live_k4 − live_k1 | −0.001 [−0.002, +0.002] | +0.004 [−0.003, +0.013] |
+
+* **It is not a tuning artefact.** With the shipped tracker parameters for
+  both models, Zero is still −0.108 in the room.
+* **The room widens the gap.** Zero minus Live in the room, less the same in
+  the loopback, is −0.081 [−0.155, −0.005].
+* **It is not reconciled with the exploratory bench.** That bench of
+  2026-12-06 saw only −2.8 points for Zero in the room, scored by click F1
+  with an untuned tracker.
+
+**Decision (owner, 2026-12-10): Live at four frames a call, not the
+registered pick.**
+
+* Four frames cost Live 0.008 of F on clean audio and nothing in the room.
+* Zero at four frames saves only 0.3 ms a frame more.
+* The core's `BeatThisLiveConfig`, `dump_analysis --beat-this-live` and
+  `tiktak listen --beat-this-live` now default to four frames.
+* Zero stays a contender for the fresh room session, which is where it can be
+  settled.
+
+**The core path reproduces the replay.** End to end through the core at four
+frames, on the 200 Holdout excerpts, mean F is 0.786 against the replay's 0.784
+(+0.001 [−0.003, +0.005]), with no failed run in 600. Release blocks are
+identical, and probabilities agree within 7e-6.
+
+**What this cannot say:** the phone's cost; a live microphone and the click
+coming back through it; anything past thirty seconds; tempo changes.
+
+## The phone's beat window costs 0.007 F on clean GTZAN and nothing in the room
+
+`beat_window/evaluate_summary.json` holds the measurement registered in
+`eval/PREREGISTERED_beat_window.md`.
+
+**Why it was run.** An observation-fed `LiveTracker` still floors its beat
+window at 1.5 hops of the spectral-flux ODF it never runs.
+
+* Through `dump_analysis`, a 22,050 Hz GTZAN file therefore ran at **0.0871**
+  of a period. That covers every GTZAN figure for Beat This! Live above.
+* The 48 kHz P1-B0 takes ran at **0.05**.
+* The C API, and so the phone, runs at **0.05** at any rate.
+
+**Setup.**
+
+* **Build:** clean tree at `9b12bf9`.
+* **Stream and tracker:** live_k4 with the frozen Live parameters, seeds
+  {1, 2, 3}.
+* **Arms:** the only difference is the window, `--live-beat-window 0.0871`
+  against `--live-capture-config 1`.
+
+**Both validity checks passed.**
+
+* Every row ran at its arm's registered window, as `dump_analysis` reports
+  it.
+* The GTZAN arm reproduced the registered live_k4 rows bit for bit: 2,037 on
+  Fresh and 600 on Holdout. The phone arm did the same for all 357 room rows.
+
+| set | F at 0.0871 | F at 0.05 | 0.05 − 0.0871 | usable, 0.05 − 0.0871 |
+|---|---:|---:|---|---|
+| **Fresh** (679, primary) | 0.764 | 0.756 | −0.007 [−0.011, −0.004] | −0.7 pt [−1.8, +0.4] |
+| Holdout (200) | 0.785 | 0.776 | −0.008 [−0.016, −0.001] | −0.5 pt [−2.3, +1.3] |
+| Room (20 songs) | 0.723 | 0.724 | +0.002 [−0.009, +0.010] | +2.5 pt [−0.4, +6.3] |
+| Loopback (20 songs) | 0.818 | 0.811 | −0.007 [−0.023, +0.012] | −0.8 pt [−6.7, +5.0] |
+
+**Rule outcome: pin the GTZAN window.**
+
+* The phone's window is not non-inferior at the 0.01 margin (p = 0.075 against
+  α = 0.025). It loses, though by less than the margin.
+* The usable guard was met, at −0.7 points.
+* Holdout replicates the loss.
+* The room is level, with an interval that includes zero. It does not
+  contradict Fresh, so the registration does not escalate it.
+
+**Decision (owner, 2026-12-10): pinned.** `tuneForBeatThisLive` now sets the
+window to 0.0871 at every capture rate.
+
+* It takes the exact double the 22,050 Hz floor produced, so every GTZAN
+  number above stands bit for bit.
+* The C API, `tiktak listen --beat-this-live` and 48 kHz files through
+  `dump_analysis --beat-this-live` move from 0.05 to 0.0871.
+* The BeatNet and spectral-flux paths are untouched.
+
+**What this cannot say:** the phone itself; any window other than these two;
+whether 0.05 would want different tracker parameters.
+
 ## Subtracting the click, in the digital loop: most of the way back to no click, and it stops
 
 `closed_loop/dry_run_seven_arms.json` and `closed_loop/dry_run_made_up_room.json`

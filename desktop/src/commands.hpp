@@ -56,7 +56,7 @@ struct Options {
     // `listen`: Beat This! Live's step graph (models/export_beat_this_live.py)
     // as the front end instead, run on a worker thread; frames per network call.
     std::string beat_this_live_path;
-    std::size_t beat_this_live_chunk = 1;
+    std::size_t beat_this_live_chunk = 4;   // the core default; see BeatThisLiveConfig
 
     // `listen`: the click cannot reach the microphone, so it is not gated out
     // of what the tracker hears. Gating without a click to keep out only

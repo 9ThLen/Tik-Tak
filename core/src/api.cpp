@@ -1,14 +1,17 @@
 #include "tiktak/tiktak.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <new>
+#include <numeric>
 #include <utility>
 #include <vector>
 
 #include "analysis/grid_cache.hpp"
 #include "analysis/offline.hpp"
+#include "ml/beat_this_live.hpp"
 #include "render/click.hpp"
 #include "render/player.hpp"
 #include "tracking/live.hpp"
@@ -814,6 +817,9 @@ struct tt_live {
     std::vector<tiktak::ml::BeatNetWeights> weights;
     std::vector<const tiktak::ml::BeatNetWeights*> refs;
     tiktak::tracking::LiveTracker impl;
+    // Fed by tt_live_observe rather than tt_live_process; one or the other,
+    // never both, or the filter hears two clocks on two scales.
+    bool observed = false;
 };
 
 namespace {
@@ -913,7 +919,7 @@ void tt_live_destroy(tt_live* live) { delete live; }
 
 void tt_live_process(tt_live* live, double stream_time_sec, const float* samples,
                      size_t frames) {
-    if (live) live->impl.process(stream_time_sec, samples, frames);
+    if (live && !live->observed) live->impl.process(stream_time_sec, samples, frames);
 }
 
 void tt_live_gate_click(tt_live* live, double heard_time_sec) {
@@ -999,4 +1005,138 @@ void tt_live_stats_get(const tt_live* live, tt_live_stats* out) {
     out->discontinuities = s.discontinuities;
     out->resamples = s.filter.resamples;
     out->reanchors = s.filter.reanchors;
+}
+
+/* ------------------------------------------------------- Beat This! Live -- */
+
+struct tt_beat_this_live {
+    tt_beat_this_live(const tiktak::ml::BeatThisLiveConfig& cfg, tt_beat_this_live_step_fn fn,
+                      void* fn_context)
+        : step(fn), context(fn_context), front(cfg, &tt_beat_this_live::run, this) {}
+
+    // The core's runner signature, forwarded to the shell's C function.
+    static bool run(void* self, const float* spectrogram, std::size_t frames, std::size_t mels,
+                    std::int64_t position, float* beat_logits, float* downbeat_logits) {
+        auto* handle = static_cast<tt_beat_this_live*>(self);
+        return handle->step(handle->context, spectrogram, frames, mels, position, beat_logits,
+                            downbeat_logits) != 0;
+    }
+
+    tt_beat_this_live_step_fn step;
+    void* context;
+    tiktak::ml::BeatThisLiveFrontEnd front;
+};
+
+namespace {
+
+// The largest factor of a capture rate's reduced ratio to 22,050 Hz that the
+// resampler is asked to carry: its filter has 20 taps per unit of it. Every
+// usual rate is within it — 192 kHz is 147/1280, 8 kHz 441/160 — and a rate
+// like 47,999 Hz, 22050/47999, would want a million-tap filter.
+constexpr std::size_t kLargestRatioFactor = 2560;
+
+bool resolveBeatThisLive(const tt_beat_this_live_config& in, tiktak::ml::BeatThisLiveConfig* out) {
+    if (!std::isfinite(in.sample_rate) || in.sample_rate <= 0.0) return false;
+    const double hertz = std::round(in.sample_rate);
+    if (hertz < 1.0 || std::fabs(in.sample_rate - hertz) > 1e-6) return false;
+    const auto from = static_cast<std::size_t>(hertz);
+    const auto to = static_cast<std::size_t>(tiktak::ml::BeatThisFeatures::kModelRate);
+    const std::size_t divisor = std::gcd(from, to);
+    if (std::max(from / divisor, to / divisor) > kLargestRatioFactor) return false;
+
+    if (in.chunk_frames < 0 ||
+        in.chunk_frames > static_cast<int>(tiktak::ml::BeatThisLiveFrontEnd::kMaxChunk)) {
+        return false;
+    }
+    if (in.label_shift < 0 || in.label_shift > 64) return false;
+
+    const tiktak::ml::BeatThisLiveConfig defaults;
+    out->capture_rate = hertz;
+    out->chunk_frames = in.chunk_frames > 0 ? static_cast<std::size_t>(in.chunk_frames)
+                                            : defaults.chunk_frames;
+    out->label_shift = in.label_shift > 0 ? in.label_shift : defaults.label_shift;
+    return true;
+}
+
+void discardObservation(void*, double, double, double) {}
+
+}  // namespace
+
+void tt_beat_this_live_config_defaults(tt_beat_this_live_config* cfg, double sample_rate) {
+    if (!cfg) return;
+    const tiktak::ml::BeatThisLiveConfig defaults;
+    cfg->sample_rate = sample_rate;
+    cfg->chunk_frames = static_cast<int>(defaults.chunk_frames);
+    cfg->label_shift = defaults.label_shift;
+}
+
+tt_beat_this_live* tt_beat_this_live_create(const tt_beat_this_live_config* cfg,
+                                            tt_beat_this_live_step_fn step, void* context,
+                                            tt_status* status) {
+    const auto fail = [status](tt_status code) -> tt_beat_this_live* {
+        if (status) *status = code;
+        return nullptr;
+    };
+
+    tiktak::ml::BeatThisLiveConfig resolved;
+    if (!cfg || !step || !resolveBeatThisLive(*cfg, &resolved)) return fail(TT_ERR_INVALID_ARG);
+
+    tt_beat_this_live* handle = nullptr;
+    try {
+        handle = new tt_beat_this_live(resolved, step, context);
+    } catch (const std::bad_alloc&) {
+        return fail(TT_ERR_OUT_OF_MEMORY);
+    }
+
+    if (status) *status = TT_OK;
+    return handle;
+}
+
+void tt_beat_this_live_destroy(tt_beat_this_live* front) { delete front; }
+
+int tt_beat_this_live_process(tt_beat_this_live* front, double stream_time_sec,
+                              const float* samples, size_t frames, tt_live_observation_fn sink,
+                              void* sink_context) {
+    if (!front) return 0;
+    if (!samples || frames == 0) return 1;
+    return front->front.process(stream_time_sec, samples, frames,
+                                sink ? sink : &discardObservation, sink_context)
+               ? 1
+               : 0;
+}
+
+void tt_beat_this_live_reset(tt_beat_this_live* front) {
+    if (front) front->front.reset();
+}
+
+int64_t tt_beat_this_live_position(const tt_beat_this_live* front) {
+    return front ? front->front.position() : 0;
+}
+
+double tt_beat_this_live_latency_sec(const tt_beat_this_live* front) {
+    return front ? front->front.featureLatencySec() : 0.0;
+}
+
+tt_live* tt_live_create_for_beat_this_live(const tt_live_config* cfg, tt_status* status) {
+    const auto fail = [status](tt_status code) -> tt_live* {
+        if (status) *status = code;
+        return nullptr;
+    };
+
+    if (!cfg) return fail(TT_ERR_INVALID_ARG);
+
+    tiktak::tracking::LiveConfig resolved = resolve(*cfg);
+    tiktak::tracking::tuneForBeatThisLive(resolved);
+    if (!resolved.valid()) return fail(TT_ERR_INVALID_ARG);
+
+    tt_live* handle = new (std::nothrow) tt_live(resolved);
+    if (!handle) return fail(TT_ERR_OUT_OF_MEMORY);
+    handle->observed = true;
+
+    if (status) *status = TT_OK;
+    return handle;
+}
+
+void tt_live_observe(tt_live* live, double time_sec, double beat, double downbeat) {
+    if (live && live->observed) live->impl.observe(time_sec, beat, downbeat);
 }
